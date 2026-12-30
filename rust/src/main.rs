@@ -30,11 +30,19 @@ struct Args {
     listen: SocketAddr,
 }
 
+#[derive(Default, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+struct OpenAISettings {
+    models: BTreeMap<String, String>,
+    voices: BTreeMap<String, String>,
+}
+
 #[derive(Deserialize)]
 #[serde(default)]
 struct Config {
     model_dir: PathBuf,
     provider: String,
+    openai: OpenAISettings,
     threads: i32,
     pocket_voices: BTreeMap<String, PathBuf>,
 }
@@ -44,6 +52,7 @@ impl Default for Config {
             model_dir: PathBuf::from(std::env::var_os("HOME").unwrap_or_default())
                 .join(".cache/agent-voice"),
             provider: "cpu".into(),
+            openai: OpenAISettings::default(),
             threads: 2,
             pocket_voices: BTreeMap::new(),
         }
@@ -98,8 +107,25 @@ impl Service {
         );
         let bundles: IndexMap<String, Bundle> =
             serde_json::from_str(include_str!("../../agent_voice/models.json"))?;
+        for (alias, target) in &config.openai.models {
+            ensure!(
+                !alias.trim().is_empty()
+                    && !bundles.contains_key(alias)
+                    && bundles.contains_key(target),
+                "Expected a unique alias and a local preset for {alias}"
+            );
+        }
         let mut models = IndexMap::new();
-        for (name, b) in bundles {
+        for (name, mut b) in bundles {
+            if b.family == "whisper" && b.language_hints.is_empty() {
+                b.language_hints = include_str!("../../agent_voice/whisper-languages.txt")
+                    .split_whitespace()
+                    .map(String::from)
+                    .collect();
+                if name == "whisper-large-v3-turbo" {
+                    b.language_hints.push("yue".into());
+                }
+            }
             // Sherpa 1.x does not support Cohere v2's grouped-query KV cache.
             if name != "cohere-transcribe-2-nano" {
                 models.insert(
@@ -122,7 +148,13 @@ impl Service {
 
     fn resolve(&self, name: Option<String>, task: &str) -> Result<String, Error> {
         if let Some(name) = name {
-            return Ok(name);
+            return Ok(self
+                .config
+                .openai
+                .models
+                .get(&name)
+                .cloned()
+                .unwrap_or(name));
         }
         let saved = std::fs::read(self.config.model_dir.join("defaults.json"))
             .ok()
@@ -165,9 +197,11 @@ impl Service {
                 "Model unavailable".into(),
             )
         })?;
-        // Canary language is configured when the recognizer is built. Keep one
+        // Canary and Whisper language is configured when the recognizer is built. Keep one
         // cached instance per model, including when successive calls switch languages.
-        let selected = if entry.bundle.family == "canary-flash" && !language.is_empty() {
+        let selected = if matches!(entry.bundle.family.as_str(), "canary-flash" | "whisper")
+            && !language.is_empty()
+        {
             language
         } else {
             "en"
@@ -199,7 +233,15 @@ async fn models(State(app): State<App>) -> Json<Value> {
             let voices = native::pocket_voices(&app.config, &entry.bundle);
             item["voices"] = json!(voices.keys().collect::<Vec<_>>());
         }
-        data.push(item);
+        data.push(item.clone());
+        for (alias, target) in &app.config.openai.models {
+            if target == name {
+                let mut alias_item = item.clone();
+                alias_item["id"] = json!(alias);
+                alias_item["alias_of"] = json!(name);
+                data.push(alias_item);
+            }
+        }
     }
     Json(json!({"object":"list","data":data}))
 }
@@ -229,6 +271,14 @@ async fn transcribe(State(app): State<App>, mut form: Multipart) -> Result<Respo
             "response_format" => format = value,
             "language" => language = value,
             "vad_filter" => vad = value.parse().map_err(|_| bad("Invalid VAD flag"))?,
+            "temperature" if value.parse::<f32>() != Ok(0.0) => {
+                return Err(bad("This model only supports temperature 0"));
+            }
+            "stream" if !matches!(value.as_str(), "false" | "0") => {
+                return Err(bad(
+                    "Streaming transcription is not supported on this route",
+                ));
+            }
             "prompt" if !value.is_empty() => {
                 return Err(bad("Prompts are unsupported by this model"));
             }
@@ -241,12 +291,7 @@ async fn transcribe(State(app): State<App>, mut form: Multipart) -> Result<Respo
     if !matches!(format.as_str(), "json" | "text") {
         return Err(bad("Invalid transcription format"));
     }
-    if !language.is_empty()
-        && !entry.bundle.language_hints.contains(&language)
-        && !(name == "whisper-large-v3-turbo"
-            && (2..=3).contains(&language.len())
-            && language.bytes().all(|b| b.is_ascii_lowercase()))
-    {
+    if !language.is_empty() && !entry.bundle.language_hints.contains(&language) {
         return Err(bad("Unsupported language hint"));
     }
     let text = spawn_blocking(move || {
@@ -254,16 +299,7 @@ async fn transcribe(State(app): State<App>, mut form: Multipart) -> Result<Respo
         if pcm.is_empty() {
             return Ok(String::new());
         }
-        app.infer(&name, "stt", &language, |m| {
-            m.transcribe(
-                &pcm,
-                if name == "whisper-large-v3-turbo" {
-                    &language
-                } else {
-                    ""
-                },
-            )
-        })
+        app.infer(&name, "stt", &language, |m| m.transcribe(&pcm))
     })
     .await
     .map_err(internal)??;
@@ -282,9 +318,21 @@ struct Speech {
     voice: Option<String>,
     speed: Option<f32>,
     response_format: Option<String>,
+    stream_format: Option<String>,
+    instructions: Option<String>,
 }
 
 async fn speech(State(app): State<App>, Json(body): Json<Speech>) -> Result<Response, Error> {
+    if body
+        .stream_format
+        .as_deref()
+        .is_some_and(|format| format != "audio")
+    {
+        return Err(bad("Only audio stream_format is supported"));
+    }
+    if body.instructions.is_some() {
+        return Err(bad("This model does not support speech instructions"));
+    }
     let name = app.resolve(body.model, "tts")?;
     app.require(&name, "tts")?;
     let speed = body.speed.unwrap_or(1.);
@@ -299,6 +347,13 @@ async fn speech(State(app): State<App>, Json(body): Json<Speech>) -> Result<Resp
         .map_err(|_| bad("Invalid audio format"))?;
     let data = spawn_blocking(move || {
         let voice = body.voice.as_deref().unwrap_or("default");
+        let voice = app
+            .config
+            .openai
+            .voices
+            .get(voice)
+            .map(String::as_str)
+            .unwrap_or(voice);
         let entry = app.require(&name, "tts")?;
         let settings = native::speech_settings(&app.config, &entry.bundle, voice, speed)?;
         let (pcm, rate) = app.infer(&name, "tts", "", |m| m.speak(&body.input, &settings))?;
@@ -319,6 +374,9 @@ async fn main() -> Result<()> {
     };
     let state = Arc::new(Service::new(config)?);
     let app = Router::new()
+        .route("/models", get(models))
+        .route("/audio/transcriptions", post(transcribe))
+        .route("/audio/speech", post(speech))
         .route("/v1/models", get(models))
         .route("/v1/audio/transcriptions", post(transcribe))
         .route("/v1/audio/speech", post(speech))
@@ -333,6 +391,42 @@ async fn main() -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn local_openai_aliases_and_whisper_languages() -> Result<()> {
+        let config: Config = toml::from_str(include_str!("../../examples/openai-local.toml"))?;
+        let service = Service::new(config)?;
+        for (name, task, target) in [
+            ("whisper-1", "stt", "whisper-base"),
+            ("tts-1", "tts", "piper-en-gb"),
+        ] {
+            assert_eq!(
+                service.resolve(Some(name.into()), task).ok().as_deref(),
+                Some(target)
+            );
+        }
+        assert_eq!(service.config.openai.voices["alloy"], "0");
+        let hints = |key: &str| &service.models[key].bundle.language_hints;
+        assert_eq!(hints("whisper-tiny.en"), &["en"]);
+        assert!(hints("whisper-base").iter().any(|lang| lang == "pt"));
+        assert!(!hints("whisper-tiny").iter().any(|lang| lang == "yue"));
+        assert!(
+            hints("whisper-large-v3-turbo")
+                .iter()
+                .any(|lang| lang == "yue")
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn reject_shadowing_local_models() {
+        let mut config = Config::default();
+        config
+            .openai
+            .models
+            .insert("piper".into(), "piper-uk".into());
+        assert!(Service::new(config).is_err());
+    }
 
     #[test]
     fn discover_installs_and_follow_gateway_defaults() -> Result<()> {

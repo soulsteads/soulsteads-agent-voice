@@ -88,7 +88,7 @@
     "task": "tts",
     "directory": "sherpa-onnx-supertonic-3-tts-int8-2026-05-11",
     "sha256": "82fa96f91c4ef8abaae3a14a3f4153facf88bed821d1f7331cec2700f432c427",
-    "family": "supertonic-3",
+    "family": "supertonic",
     "title": "Supertonic 3",
     "publisher": "Supertone",
     "languages": "Multilingual",
@@ -283,5 +283,272 @@
     "publisher": "Meta",
     "languages": "Multilingual",
     "archive_size": 292313120
+  },
+  "piper-pt": {
+    "task": "tts",
+    "directory": "vits-piper-pt_BR-faber-medium-int8",
+    "sha256": "dbc8b1d7d729fd417ea78a350ed35696c928770ac93513d3f507bd4e88eee3fd",
+    "family": "piper",
+    "title": "Piper Faber",
+    "publisher": "Piper",
+    "languages": "Portuguese (Brazil)",
+    "archive_size": 21336772,
+    "model_file": "pt_BR-faber-medium.onnx"
+  },
+  "piper-it": {
+    "task": "tts",
+    "directory": "vits-piper-it_IT-paola-medium-int8",
+    "sha256": "2b975ed305391c056944a4dde67ee754dd824099503a860295bb4c1d724662d8",
+    "family": "piper",
+    "title": "Piper Paola",
+    "publisher": "Piper",
+    "languages": "Italian",
+    "archive_size": 21143212,
+    "model_file": "it_IT-paola-medium.onnx"
+  },
+  "piper-en-gb": {
+    "task": "tts",
+    "directory": "vits-piper-en_GB-alan-medium-int8",
+    "sha256": "f0b2526c9600657141ccbbe412f6159dceedab5bab4ba4e8857d9443acb50de4",
+    "family": "piper",
+    "title": "Piper Alan",
+    "publisher": "Piper",
+    "languages": "English (UK)",
+    "archive_size": 21103831,
+    "model_file": "en_GB-alan-medium.onnx"
+  },
+  "piper-vi": {
+    "task": "tts",
+    "directory": "vits-piper-vi_VN-vais1000-medium-int8",
+    "sha256": "60e8b82a27cfb9bfa527f5789f0879d02ec73a7397659973b937c823c326d5dd",
+    "family": "piper",
+    "title": "Piper Vais1000",
+    "publisher": "Piper",
+    "languages": "Vietnamese",
+    "archive_size": 21574925,
+    "model_file": "vi_VN-vais1000-medium.onnx"
+  },
+  "piper-uk": {
+    "task": "tts",
+    "directory": "vits-piper-uk_UA-lada-x_low-int8",
+    "sha256": "5ba331ec01c811d605951c30ad7f9f57dfe87aaaefb9295c83012867db14a91a",
+    "family": "piper",
+    "title": "Piper Lada",
+    "publisher": "Piper",
+    "languages": "Ukrainian",
+    "archive_size": 13332976,
+    "model_file": "uk_UA-lada-x_low.onnx"
+  },
+  "piper-ar": {
+    "task": "tts",
+    "directory": "vits-piper-ar_JO-kareem-medium-int8",
+    "sha256": "215910431bbe8236b77242b19d869a4eda6073e9cd424bec45b6d4a59a790d82",
+    "family": "piper",
+    "title": "Piper Kareem",
+    "publisher": "Piper",
+    "languages": "Arabic",
+    "archive_size": 20968771,
+    "model_file": "ar_JO-kareem-medium.onnx"
+  },
+  "piper-hi": {
+    "task": "tts",
+    "directory": "vits-piper-hi_IN-rohan-medium-int8",
+    "sha256": "b306822fe16516d3c882e070a7205d781524bd9e8f2d121c3da3e504afe20e05",
+    "family": "piper",
+    "title": "Piper Rohan",
+    "publisher": "Piper",
+    "languages": "Hindi",
+    "archive_size": 21064499,
+    "model_file": "hi_IN-rohan-medium.onnx"
+  },
+  "piper-nl": {
+    "task": "tts",
+    "directory": "vits-piper-nl_NL-ronnie-medium-int8",
+    "sha256": "eb16022c9c8ee48b75dc833e8a8b04e08730929ea68cde9b67e2dc712f988978",
+    "family": "piper",
+    "title": "Piper Ronnie",
+    "publisher": "Piper",
+    "languages": "Dutch",
+    "archive_size": 21158108,
+    "model_file": "nl_NL-ronnie-medium.onnx"
+  },
+  "melo-en": {
+    "task": "tts",
+    "directory": "vits-melo-tts-en",
+    "sha256": "adba56fceb700e58f024f947b61b1a90532a4bff57f334b9372a8855d194b057",
+    "family": "melo",
+    "title": "MeloTTS English",
+    "publisher": "MyShell",
+    "languages": "English",
+    "archive_size": 162757948,
+    "model_file": "model.onnx"
+  },
+  "melo-zh-en": {
+    "task": "tts",
+    "directory": "vits-melo-tts-zh_en",
+    "sha256": "826530766943389dad1512371db97997f51676922039268178105d79b5db8217",
+    "family": "melo",
+    "title": "MeloTTS Chinese",
+    "publisher": "MyShell",
+    "languages": "Chinese, English",
+    "archive_size": 167218472,
+    "model_file": "model.onnx"
+  },
+  "kokoro-int8": {
+    "task": "tts",
+    "directory": "kokoro-int8-en-v0_19",
+    "sha256": "c9f0dd393615805b0bab050c340834d5e684e732aec91c0e860cd30e982c08bd",
+    "family": "kokoro",
+    "title": "Kokoro 82M INT8",
+    "publisher": "Hexgrad",
+    "languages": "English",
+    "archive_size": 103248205,
+    "model_file": "model.int8.onnx"
+  },
+  "supertonic-2": {
+    "task": "tts",
+    "directory": "sherpa-onnx-supertonic-tts-int8-2026-03-06",
+    "sha256": "8c74359f63edd5045d47747f65331f0f6dbcbc91d7e898dd756d631295fe3259",
+    "family": "supertonic",
+    "title": "Supertonic 2",
+    "publisher": "Supertone",
+    "languages": "Multilingual",
+    "archive_size": 84692981
+  },
+  "zipformer-tiny-it": {
+    "task": "stt",
+    "directory": "sherpa-onnx-tiny-asr-zipformer-it-int8",
+    "sha256": "699ccca45c8b22e4501bd5612f1d86e8c35fa7f3a72f584ae6c43fc1e1ac3dd7",
+    "family": "zipformer-tiny",
+    "title": "Zipformer Tiny IT",
+    "publisher": "Telegram",
+    "languages": "Italian",
+    "archive_size": 55031256,
+    "language_hints": [
+      "it"
+    ]
+  },
+  "zipformer-tiny-pt": {
+    "task": "stt",
+    "directory": "sherpa-onnx-tiny-asr-zipformer-pt-int8",
+    "sha256": "f15c1ba5d9437a453c914bbc2d52921eede3738d6501b088e470298d3f4f45c5",
+    "family": "zipformer-tiny",
+    "title": "Zipformer Tiny PT",
+    "publisher": "Telegram",
+    "languages": "Portuguese",
+    "archive_size": 55190131,
+    "language_hints": [
+      "pt"
+    ]
+  },
+  "zipformer-tiny-es": {
+    "task": "stt",
+    "directory": "sherpa-onnx-tiny-asr-zipformer-es-int8",
+    "sha256": "520e6527188048aeb1b4079827cd32ee471a5bf7065d9fdc8df6808068a92648",
+    "family": "zipformer-tiny",
+    "title": "Zipformer Tiny ES",
+    "publisher": "Telegram",
+    "languages": "Spanish",
+    "archive_size": 55130013,
+    "language_hints": [
+      "es"
+    ]
+  },
+  "moonshine-base-ar": {
+    "task": "stt",
+    "directory": "sherpa-onnx-moonshine-base-ar-quantized-2026-02-27",
+    "sha256": "4d3f16fe354d8536d3323d3eaf4c12fafb1976b5dc0a12862ab25934da94285b",
+    "family": "moonshine",
+    "title": "Moonshine Base AR",
+    "publisher": "Useful Sensors",
+    "languages": "Arabic",
+    "archive_size": 119143068,
+    "language_hints": [
+      "ar"
+    ]
+  },
+  "moonshine-base-vi": {
+    "task": "stt",
+    "directory": "sherpa-onnx-moonshine-base-vi-quantized-2026-02-27",
+    "sha256": "97b53f5fb75a2a9dd6327440a34f45fc06c927ed2fa7217e5ebe54058e269416",
+    "family": "moonshine",
+    "title": "Moonshine Base VI",
+    "publisher": "Useful Sensors",
+    "languages": "Vietnamese",
+    "archive_size": 106719129,
+    "language_hints": [
+      "vi"
+    ]
+  },
+  "moonshine-base-uk": {
+    "task": "stt",
+    "directory": "sherpa-onnx-moonshine-base-uk-quantized-2026-02-27",
+    "sha256": "d8489b159afabf4cfb734002ae8a5361781ff8a381fa18d284d32d1eeb1c0376",
+    "family": "moonshine",
+    "title": "Moonshine Base UK",
+    "publisher": "Useful Sensors",
+    "languages": "Ukrainian",
+    "archive_size": 111037143,
+    "language_hints": [
+      "uk"
+    ]
+  },
+  "moonshine-base-en": {
+    "task": "stt",
+    "directory": "sherpa-onnx-moonshine-base-en-quantized-2026-02-27",
+    "sha256": "43232c1d13013d37317163baec3135bd771a186a4356f28c889bab453bb0e891",
+    "family": "moonshine",
+    "title": "Moonshine Base EN",
+    "publisher": "Useful Sensors",
+    "languages": "English",
+    "archive_size": 111266225,
+    "language_hints": [
+      "en"
+    ]
+  },
+  "whisper-tiny": {
+    "task": "stt",
+    "directory": "sherpa-onnx-whisper-tiny",
+    "sha256": "c46116994e539aa165266d96b325252728429c12535eb9d8b6a2b10f129e66b1",
+    "family": "whisper",
+    "title": "Whisper Tiny Multilingual",
+    "publisher": "OpenAI",
+    "languages": "Multilingual",
+    "archive_size": 116204861
+  },
+  "whisper-base": {
+    "task": "stt",
+    "directory": "sherpa-onnx-whisper-base",
+    "sha256": "911b2083efd7c0dca2ac3b358b75222660dc09fb716d64fbfc417ba6c99ff3de",
+    "family": "whisper",
+    "title": "Whisper Base Multilingual",
+    "publisher": "OpenAI",
+    "languages": "Multilingual",
+    "archive_size": 207557382
+  },
+  "dolphin-base": {
+    "task": "stt",
+    "directory": "sherpa-onnx-dolphin-base-ctc-multi-lang-int8-2025-04-02",
+    "sha256": "6f23da2303c3c2e5fa6445c450fa2a7133cd57e3da070ae5f97ab9e0dfbb4a54",
+    "family": "dolphin",
+    "title": "Dolphin Base CTC",
+    "publisher": "Dataocean AI",
+    "languages": "Multilingual",
+    "archive_size": 80671385,
+    "model_file": "model.int8.onnx"
+  },
+  "paraformer-zh": {
+    "task": "stt",
+    "directory": "sherpa-onnx-paraformer-zh-small-2024-03-09",
+    "sha256": "da92b3db5218c5be53aad53e57d1b6e63e7fc98a0e054fbdd6dbe18e9c6b1450",
+    "family": "paraformer",
+    "title": "Paraformer Small",
+    "publisher": "FunAudioLLM",
+    "languages": "Chinese",
+    "archive_size": 77920048,
+    "language_hints": [
+      "zh"
+    ],
+    "model_file": "model.int8.onnx"
   }
 }

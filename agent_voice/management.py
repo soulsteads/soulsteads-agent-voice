@@ -83,6 +83,11 @@ def mount_library(app: FastAPI, engine: Engine):
                 {
                     "id": key,
                     "title": bundle.title,
+                    "aliases": [
+                        alias
+                        for alias, target in engine.config.openai.models.items()
+                        if target == key
+                    ],
                     "publisher": bundle.publisher,
                     "languages": bundle.languages,
                     "task": bundle.task,

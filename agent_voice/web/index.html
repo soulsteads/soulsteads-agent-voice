@@ -23,6 +23,7 @@
         <a href="#models" aria-current="page"><span data-icon="box"></span>Models</a>
         <a href="#playground"><span data-icon="levels"></span>Playground</a>
         <a href="#downloads"><span data-icon="download"></span>Downloads <b id="count" hidden></b></a>
+        <a href="#endpoints"><span data-icon="code"></span>Endpoints</a>
       </nav>
       <div class="ss-rail-note">
         <div id="storage">
@@ -98,6 +99,24 @@
             <output></output>
             <audio controls hidden></audio>
           </form>
+        </section>
+        <section id="endpoints" hidden aria-label="OpenAI-compatible endpoints">
+          <article class="ss-card">
+            <h2>OpenAI client</h2>
+            <p>Use this base URL with the OpenAI SDK. For local requests, any nonempty API key works.</p>
+            <div id="base-url"></div>
+          </article>
+          <article class="ss-card">
+            <h2>Audio endpoints</h2>
+            <p>For clients that take a full URL, use the POST addresses below. Omit the model field to follow the active pair.</p>
+            <div id="audio-urls"></div>
+          </article>
+          <article class="ss-card">
+            <h2>Model discovery</h2>
+            <p>List installed models, configured servers and local aliases with GET.</p>
+            <div id="models-url"></div>
+            <a href="/docs" target="_blank" rel="noopener">Open API documentation <span data-icon="external"></span></a>
+          </article>
         </section>
         <dialog id="details" class="ss-dialog" aria-labelledby="detail-title">
           <div class="ss-dialog-header">

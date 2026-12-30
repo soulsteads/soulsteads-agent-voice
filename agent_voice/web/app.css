@@ -173,7 +173,7 @@ audio, output:not(:empty) { display: block; width: 100%; margin-top: 16px; overf
 @media(max-width:700px) {
   .ss-ui .ss-brand { margin: 0 0 12px; width: fit-content; font-size: 17px; }
   .ss-ui .ss-rail { padding: 16px 16px 0; }
-  .ss-ui .ss-nav { grid-template-columns: repeat(3,1fr); margin-bottom: 0; }
+  .ss-ui .ss-nav { grid-template-columns: repeat(4,1fr); margin-bottom: 0; }
   .ss-ui .ss-nav a { gap: 5px; font-size: 12px; min-height: 42px; }
   .ss-ui .ss-nav svg { width: 15px; }
   .ss-ui .ss-rail-label, #storage, .ss-ui .ss-breadcrumb, #count { display: none; }
@@ -214,3 +214,24 @@ audio, output:not(:empty) { display: block; width: 100%; margin-top: 16px; overf
 #details dd { margin: 0; overflow-wrap: anywhere; }
 #details dd:first-of-type, #details dd:last-of-type { font-size: 13px; }
 #details .ss-dialog-actions { align-items: center; }
+
+#endpoints { display: grid; gap: 16px; }
+#endpoints a { display: inline-block; margin-top: 18px; text-decoration: underline; }
+.endpoint { display: flex; gap: 12px; margin-top: 16px; align-items: end; }
+.endpoint label { flex: 1; min-width: 0; font-size: 13px; font-weight: 600; }
+.endpoint textarea {
+  display: block; margin-top: 6px; width: 100%; border: 1px solid var(--ss-border);
+  border-radius: 8px; background: var(--ss-inset); min-height: 38px;
+  padding: 9px 12px; resize: none; field-sizing: content; overflow-wrap: anywhere;
+  font: 13px/18px ui-monospace, monospace;
+}
+.ss-ui .endpoint button { min-height: 38px; }
+@media(max-width:500px) {
+  .ss-nav [data-icon] { display: none; }
+  .ss-ui .ss-rail { padding-inline: 6px; }
+  .ss-ui .ss-nav a { font-size: 11px; padding-inline: 1px; }
+  .ss-ui .ss-brand { margin-left: 10px; }
+}
+@media(max-width:640px) {
+  .endpoint textarea { min-height: 56px; font-size: 12px; }
+}

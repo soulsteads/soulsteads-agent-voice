@@ -1,6 +1,7 @@
 """Exercise preset routing without downloading model weights."""
 
 import wave
+from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock
 
@@ -19,7 +20,7 @@ def test_catalog_metadata(tmp_path):
         assert bundle.task in {"stt", "tts"}
         assert len(bytes.fromhex(bundle.sha256)) == 32
         assert bundle.family
-        if bundle.family in {"kitten", "piper", "kokoro"}:
+        if bundle.family in {"kitten", "piper", "kokoro", "melo", "dolphin", "paraformer"}:
             assert bundle.model_file.endswith(".onnx")
         (tmp_path / bundle.directory).mkdir()
     config = Config(model_dir=tmp_path, pocket_voices={"narrator": tmp_path / "private.wav"})
@@ -93,3 +94,37 @@ def test_pocket_reference_validation(tmp_path):
     with pytest.raises(VoiceError, match="at least one second") as error:
         native.pocket_settings(Config(pocket_voices={"short": path}), "short", 1)
     assert error.value.status == 503
+
+
+def test_multilingual_whisper_switches_decoder_language(monkeypatch):
+    def create(**kwargs):
+        assert kwargs["encoder"].endswith("/base-encoder.int8.onnx")
+        assert kwargs["decoder"].endswith("/base-decoder.int8.onnx")
+        model = Mock()
+        model.create_stream.return_value.result.text = kwargs["language"]
+        return model
+
+    factory = Mock(side_effect=create)
+    monkeypatch.setattr(native.sherpa.OfflineRecognizer, "from_whisper", factory)
+    model = native.Native("whisper-base", Config())
+    assert [model.transcribe(bytes(32000), lang, None) for lang in ("pt", "pt", None)] == [
+        "pt",
+        "pt",
+        "en",
+    ]
+    assert factory.call_count == 2
+    with pytest.raises(VoiceError, match="Unsupported language"):
+        model.transcribe(bytes(32000), "zz", None)
+    assert CATALOG["whisper-tiny.en"].language_hints == ["en"]
+    assert "yue" not in CATALOG["whisper-tiny"].language_hints
+    assert "yue" in CATALOG["whisper-large-v3-turbo"].language_hints
+
+
+@pytest.mark.parametrize(
+    "key,method", [("dolphin-base", "from_dolphin_ctc"), ("paraformer-zh", "from_paraformer")]
+)
+def test_recognizers_use_pinned_model_file(key, method, monkeypatch, tmp_path):
+    factory = Mock()
+    monkeypatch.setattr(native.sherpa.OfflineRecognizer, method, factory)
+    native.load_model(key, Config(model_dir=tmp_path))
+    assert Path(factory.call_args.args[0]) == tmp_path / CATALOG[key].directory / "model.int8.onnx"

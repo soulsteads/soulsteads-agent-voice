@@ -30,15 +30,19 @@ impl Entry {
             m.tokens = file("tokens.txt");
             match family {
                 "whisper" => {
-                    let tiny = name == "whisper-tiny.en";
-                    let base = if tiny { "tiny.en" } else { "turbo" };
+                    let base = self
+                        .bundle
+                        .directory
+                        .trim_start_matches("sherpa-onnx-whisper-");
                     m.tokens = file(&format!("{base}-tokens.txt"));
                     m.whisper.encoder = file(&format!("{base}-encoder.int8.onnx"));
                     m.whisper.decoder = file(&format!("{base}-decoder.int8.onnx"));
-                    m.whisper.language = Some("en".into());
+                    m.whisper.language = Some(language.into());
                     m.whisper.task = Some("transcribe".into());
                     m.whisper.tail_paddings = -1;
                 }
+                "dolphin" => m.dolphin.model = file(&self.bundle.model_file),
+                "paraformer" => m.paraformer.model = file(&self.bundle.model_file),
                 "moonshine" => {
                     m.moonshine.encoder = file("encoder_model.ort");
                     m.moonshine.merged_decoder = file("decoder_model_merged.ort");
@@ -98,6 +102,18 @@ impl Entry {
         m.num_threads = config.threads;
         m.provider = Some(config.provider.clone());
         match family {
+            "melo" => {
+                m.vits.model = file(&self.bundle.model_file);
+                m.vits.tokens = file("tokens.txt");
+                m.vits.lexicon = file("lexicon.txt");
+                if name == "melo-zh-en" {
+                    cfg.rule_fsts = Some(
+                        ["phone", "date", "number", "new_heteronym"]
+                            .map(|k| root.join(format!("{k}.fst")).to_string_lossy().into_owned())
+                            .join(","),
+                    );
+                }
+            }
             "piper" => {
                 m.vits.model = file(&self.bundle.model_file);
                 m.vits.tokens = file("tokens.txt");
@@ -132,7 +148,7 @@ impl Entry {
                 p.vocab_json = file("vocab.json");
                 p.token_scores_json = file("token_scores.json");
             }
-            "supertonic-3" => {
+            "supertonic" => {
                 let s = &mut m.supertonic;
                 s.duration_predictor = file("duration_predictor.int8.onnx");
                 s.text_encoder = file("text_encoder.int8.onnx");
@@ -151,16 +167,13 @@ impl Entry {
 }
 
 impl Model {
-    pub fn transcribe(&self, pcm: &[i16], language: &str) -> Result<String> {
+    pub fn transcribe(&self, pcm: &[i16]) -> Result<String> {
         let Self::Asr(asr) = self else {
             bail!("Expected STT model")
         };
         let mut text = Vec::new();
         for chunk in pcm.chunks(16000 * 25) {
             let stream = asr.create_stream();
-            if !language.is_empty() {
-                stream.set_option("language", language);
-            }
             let mut audio: Vec<_> = chunk.iter().map(|&v| v as f32 / 32768.).collect();
             audio.resize(audio.len().max(16000), 0.);
             stream.accept_waveform(16000, &audio);
@@ -278,7 +291,10 @@ mod tests {
     fn catalog_families_and_languages() {
         let models = presets();
         for b in models.values() {
-            if matches!(b.family.as_str(), "piper" | "kokoro" | "kitten") {
+            if matches!(
+                b.family.as_str(),
+                "piper" | "kokoro" | "kitten" | "melo" | "dolphin" | "paraformer"
+            ) {
                 assert!(b.model_file.ends_with(".onnx"));
             }
         }

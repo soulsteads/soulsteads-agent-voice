@@ -3,7 +3,7 @@ import tomllib
 from pathlib import Path
 from typing import Annotated, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, HttpUrl
+from pydantic import BaseModel, ConfigDict, Field, HttpUrl, model_validator
 
 from .audio import VoiceError
 
@@ -36,8 +36,52 @@ class Mlx(Model):
 
 class Server(Model):
     api: Literal["audio", "nemotron"] = "audio"
-    base_url: HttpUrl
+    base_url: HttpUrl | None = None
+    url: HttpUrl | None = None
     token_env: str | None = None
+    voice: str | None = Field(None, max_length=128)
+
+    @property
+    def route(self) -> str:
+        if self.api == "nemotron":
+            return "/chat/completions"
+        return "/audio/transcriptions" if self.task == "stt" else "/audio/speech"
+
+    @model_validator(mode="after")
+    def check_endpoint(self):
+        if (self.base_url is None) == (self.url is None):
+            raise ValueError("Set either base_url or url")
+        address = self.url or self.base_url
+        if (
+            address.username
+            or address.password
+            or address.query is not None
+            or address.fragment is not None
+        ):
+            raise ValueError("Use token_env for credentials and a URL without a query or fragment")
+        if self.voice is not None and self.task != "tts":
+            raise ValueError("Only speech servers accept a default voice")
+        path = address.path.rstrip("/")
+        endpoint = self.url or path.endswith(
+            ("/audio/transcriptions", "/audio/speech", "/chat/completions")
+        )
+        if endpoint and not path.endswith(self.route):
+            raise ValueError(f"Expected an endpoint ending in {self.route}")
+        return self
+
+    @property
+    def endpoint(self) -> str:
+        address = self.url or self.base_url
+        base = str(address).rstrip("/")
+        path = address.path.rstrip("/")
+        if path.endswith(self.route):
+            return base
+        return base + ("" if path else "/v1") + self.route
+
+
+class OpenAISettings(Settings):
+    models: dict[str, str] = {}
+    voices: dict[str, str] = {}
 
 
 class QwenTTS(Settings):
@@ -67,6 +111,7 @@ class Config(Settings):
     mlx: dict[str, Mlx] = {}
     threads: int = Field(2, ge=1)
     servers: dict[str, Server] = {}
+    openai: OpenAISettings = OpenAISettings()
     qwen_tts: dict[str, QwenTTS] = {}
     whisper: dict[str, Whisper] = {}
     agents: dict[str, Annotated[ACP | A2A, Field(discriminator="protocol")]] = {}

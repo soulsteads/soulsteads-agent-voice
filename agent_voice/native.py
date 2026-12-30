@@ -64,12 +64,12 @@ def load_model(name: str, config: Config, language: str = "en"):
 
         return Nano(root, threads, config.provider)
     if family == "whisper":
-        prefix = "tiny.en" if name == "whisper-tiny.en" else "turbo"
+        prefix = bundle.directory.removeprefix("sherpa-onnx-whisper-")
         return asr.from_whisper(
             encoder=str(root / f"{prefix}-encoder.int8.onnx"),
             decoder=str(root / f"{prefix}-decoder.int8.onnx"),
             tokens=str(root / f"{prefix}-tokens.txt"),
-            language="en",
+            language=language,
             num_threads=threads,
             provider=config.provider,
         )
@@ -87,6 +87,14 @@ def load_model(name: str, config: Config, language: str = "en"):
         factory = asr.from_nemo_ctc if family == "fastconformer" else asr.from_omnilingual_asr_ctc
         return factory(
             model=str(root / "model.int8.onnx"),
+            tokens=tokens,
+            num_threads=threads,
+            provider=config.provider,
+        )
+    if family in ("dolphin", "paraformer"):
+        factory = asr.from_dolphin_ctc if family == "dolphin" else asr.from_paraformer
+        return factory(
+            str(root / bundle.model_file),
             tokens=tokens,
             num_threads=threads,
             provider=config.provider,
@@ -129,7 +137,21 @@ def load_model(name: str, config: Config, language: str = "en"):
         )
 
     data = str(root / "espeak-ng-data")
-    if family == "piper":
+    rules = ""
+    if family == "melo":
+        bilingual = name == "melo-zh-en"
+        if bilingual:
+            rules = ",".join(
+                str(root / f"{key}.fst") for key in ("phone", "date", "number", "new_heteronym")
+            )
+        model = {
+            "vits": sherpa.OfflineTtsVitsModelConfig(
+                model=str(root / bundle.model_file),
+                tokens=tokens,
+                lexicon=str(root / "lexicon.txt"),
+            )
+        }
+    elif family == "piper":
         model = {
             "vits": sherpa.OfflineTtsVitsModelConfig(
                 model=str(root / bundle.model_file), tokens=tokens, data_dir=data
@@ -167,7 +189,7 @@ def load_model(name: str, config: Config, language: str = "en"):
                 token_scores_json=str(root / "token_scores.json"),
             )
         }
-    elif name == "supertonic-3":
+    elif family == "supertonic":
         model = {
             "supertonic": sherpa.OfflineTtsSupertonicModelConfig(
                 duration_predictor=str(root / "duration_predictor.int8.onnx"),
@@ -182,7 +204,8 @@ def load_model(name: str, config: Config, language: str = "en"):
     else:
         raise VoiceError("Unknown model")
     settings = sherpa.OfflineTtsConfig(
-        model=sherpa.OfflineTtsModelConfig(num_threads=threads, provider=config.provider, **model)
+        model=sherpa.OfflineTtsModelConfig(num_threads=threads, provider=config.provider, **model),
+        rule_fsts=rules,
     )
     if not settings.validate():
         raise VoiceError("Invalid speech model files", 503)
@@ -225,8 +248,12 @@ class Native:
         self.loaded_language = None
 
     def load(self, language=None):
-        # Canary selects source and target languages at construction time.
-        selected = (language or "en") if self.name == "canary-flash" else None
+        # Configure the decoder once for the requested language. A stream
+        # option alone can cause Whisper to emit English for non-English input.
+        bundle = CATALOG.get(self.name)
+        selected = (
+            (language or "en") if bundle and bundle.family in ("canary-flash", "whisper") else None
+        )
         if self.model is None or self.loaded_language != selected:
             self.model = load_model(self.name, self.config, selected or "en")
             self.loaded_language = selected
@@ -245,14 +272,11 @@ class Native:
                     audio, language=language, initial_prompt=prompt
                 )
                 return "".join(s.text for s in segments).strip()
-            hints = CATALOG[self.name].language_hints
+            bundle = CATALOG[self.name]
+            hints = bundle.language_hints
             if prompt:
                 raise VoiceError("This preset does not support prompts")
-            if (
-                language
-                and self.name not in ("cohere-transcribe-2-nano", "whisper-large-v3-turbo")
-                and language not in hints
-            ):
+            if language and self.name != "cohere-transcribe-2-nano" and language not in hints:
                 raise VoiceError("Unsupported language hint")
             if language and not re.fullmatch(r"[a-z]{2,3}|auto", language):
                 raise VoiceError("Invalid language code")
@@ -267,8 +291,6 @@ class Native:
                     results.append(model.transcribe(chunk, language))
                     continue
                 stream = model.create_stream()
-                if language and self.name == "whisper-large-v3-turbo":
-                    stream.set_option("language", language)
                 stream.accept_waveform(INPUT_RATE, chunk)
                 model.decode_stream(stream)
                 results.append(stream.result.text.strip().removeprefix("▁"))

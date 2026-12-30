@@ -52,7 +52,16 @@ class Bundle:
             (path / self.directory).rename(destination)
 
 
+def preset(name, info):
+    if info["family"] == "whisper" and not info.get("language_hints"):
+        hints = Path(__file__).with_name("whisper-languages.txt").read_text().split()
+        if name == "whisper-large-v3-turbo":
+            hints.append("yue")
+        return Bundle(**info, language_hints=hints)
+    return Bundle(**info)
+
+
 CATALOG = {
-    name: Bundle(**info)
+    name: preset(name, info)
     for name, info in json.loads(Path(__file__).with_name("models.json").read_text()).items()
 }

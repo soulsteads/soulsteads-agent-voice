@@ -30,6 +30,9 @@ class Engine:
                 if name in self.models or name in CATALOG:
                     raise ValueError(f"Duplicate or reserved model ID {name}")
                 self.models[name] = getattr(spec, "task", "stt")
+        for alias, target in config.openai.models.items():
+            if alias in self.models or alias in CATALOG or target not in CATALOG:
+                raise ValueError(f"Expected a unique alias and a local preset for {alias}")
         self.local = {k: Native(k, config) for k in self.models if k not in config.servers}
 
         self.preferences = config.model_dir / "defaults.json"
@@ -78,6 +81,7 @@ class Engine:
             name = self.defaults.get(task)
             if not name:
                 raise VoiceError(f"Choose a {task.upper()} model first", 409)
+        name = self.config.openai.models.get(name, name)
         self.require(name, task)
         return name
 
@@ -87,11 +91,18 @@ class Engine:
         if self.models[name] != task:
             raise VoiceError(f"{name} does not support {task}")
 
-    async def transcribe(self, model: str, pcm: bytes, language=None, prompt=None) -> str:
+    async def transcribe(
+        self, model: str, pcm: bytes, language=None, prompt=None, temperature=None
+    ) -> str:
         self.require(model, "stt")
+        server = self.config.servers.get(model)
+        if temperature and (not server or server.api != "audio"):
+            raise VoiceError("This model does not support temperature")
         try:
-            if server := self.config.servers.get(model):
+            if server:
                 fields = {"model": server.model, "response_format": "json"}
+                if temperature is not None:
+                    fields["temperature"] = str(temperature)
                 if language:
                     fields["language"] = language
                 if prompt:
@@ -106,7 +117,6 @@ class Engine:
                     url = "data:audio/wav;base64," + base64.b64encode(wav).decode("ascii")
                     response = await post(
                         server,
-                        "chat/completions",
                         json={
                             "model": server.model,
                             "temperature": 0,
@@ -126,7 +136,6 @@ class Engine:
                     return response.json()["choices"][0]["message"]["content"].strip()
                 response = await post(
                     server,
-                    "audio/transcriptions",
                     data=fields,
                     files={"file": ("audio.wav", wav, "audio/wav")},
                 )
@@ -138,20 +147,34 @@ class Engine:
             logging.getLogger(__name__).exception("Transcription failed for %s", model)
             raise VoiceError("Transcription backend failed", 502) from exc
 
-    async def speech(self, model: str, text: str, voice: str, speed: float, fmt: Format) -> bytes:
+    async def speech(
+        self,
+        model: str,
+        text: str,
+        voice: str,
+        speed: float,
+        fmt: Format,
+        instructions: str | None = None,
+    ) -> bytes:
         self.require(model, "tts")
         if "\0" in text or not 1 <= len(text.strip()) <= 4096:
             raise VoiceError("Speech input must contain 1 to 4096 characters")
         try:
             if server := self.config.servers.get(model):
+                if voice == "default":
+                    voice = server.voice or (
+                        "alloy"
+                        if (server.url or server.base_url).host == "api.openai.com"
+                        else "default"
+                    )
                 response = await post(
                     server,
-                    "audio/speech",
                     json={
                         "model": server.model,
                         "input": text,
                         "voice": voice,
                         "speed": speed,
+                        **({"instructions": instructions} if instructions else {}),
                         "response_format": "wav",
                     },
                 )
@@ -161,6 +184,9 @@ class Engine:
                 except VoiceError as exc:
                     raise VoiceError("Invalid audio from speech server", 502) from exc
             else:
+                if instructions:
+                    raise VoiceError("This model does not support speech instructions")
+                voice = self.config.openai.voices.get(voice, voice)
                 pcm, rate = await asyncio.to_thread(self.local[model].speak, text, voice, speed)
             return await asyncio.to_thread(encode, pcm, rate, fmt)
         except VoiceError:
@@ -170,9 +196,16 @@ class Engine:
             raise VoiceError("Speech backend failed", 502) from exc
 
 
-async def post(server: Server, endpoint: str, **kwargs):
-    url = f"{str(server.base_url).rstrip('/')}/{endpoint}"
+async def post(server: Server, **kwargs):
     async with httpx.AsyncClient(timeout=120, trust_env=False) as client:
-        response = await client.post(url, headers=auth(server.token_env), **kwargs)
-        response.raise_for_status()
+        try:
+            response = await client.post(server.endpoint, headers=auth(server.token_env), **kwargs)
+            response.raise_for_status()
+        except httpx.TimeoutException as exc:
+            raise VoiceError("Speech server timed out", 504) from exc
+        except httpx.HTTPStatusError as exc:
+            status = exc.response.status_code
+            # Do not expose upstream response bodies, which can include private data.
+            code = status if status in (400, 413, 422, 429) else 502
+            raise VoiceError(f"Speech server returned HTTP {status}", code) from exc
         return response

@@ -24,6 +24,8 @@ class Speech(Settings):
     voice: str = Field(default="default", max_length=128)
     speed: float = Field(1, ge=0.25, le=4)
     response_format: Format = "mp3"
+    instructions: str | None = Field(None, max_length=4096)
+    stream_format: Literal["audio"] = "audio"
 
 
 async def read_audio(file: UploadFile):
@@ -81,6 +83,7 @@ def create_app(config: Config | None = None):
             return await error(request, VoiceError("Request too large", 413))
         return await call_next(request)
 
+    @app.get("/models", include_in_schema=False)
     @app.get("/v1/models")
     async def models():
         data = []
@@ -92,8 +95,12 @@ def create_app(config: Config | None = None):
             if key == "pocket-tts-int8":
                 item["voices"] = sorted(pocket_voices(engine.config))
             data.append(item)
+            for alias, target in engine.config.openai.models.items():
+                if target == key:
+                    data.append({**item, "id": alias, "alias_of": key})
         return {"object": "list", "data": data}
 
+    @app.post("/audio/transcriptions", include_in_schema=False)
     @app.post("/v1/audio/transcriptions")
     async def transcriptions(
         file: UploadFile,
@@ -101,15 +108,20 @@ def create_app(config: Config | None = None):
         language: Annotated[str | None, Form(max_length=32)] = None,
         prompt: Annotated[str | None, Form(max_length=4096)] = None,
         response_format: Annotated[Literal["text", "json"], Form()] = "json",
+        temperature: Annotated[float | None, Form(ge=0, le=1)] = None,
+        stream: Annotated[bool, Form()] = False,
         vad_filter: Annotated[bool, Form()] = False,
     ):
+        if stream:
+            raise VoiceError("Streaming transcription is not supported on this route")
         model = engine.resolve(model, "stt")
         pcm = await read_audio(file)
         if vad_filter:
             pcm = await asyncio.to_thread(speech_only, pcm, engine.config.vad)
-        text = await engine.transcribe(model, pcm, language, prompt) if pcm else ""
+        text = await engine.transcribe(model, pcm, language, prompt, temperature) if pcm else ""
         return PlainTextResponse(text) if response_format == "text" else {"text": text}
 
+    @app.post("/audio/speech", include_in_schema=False)
     @app.post("/v1/audio/speech")
     async def speech(body: Speech):
         data = await engine.speech(
@@ -118,6 +130,7 @@ def create_app(config: Config | None = None):
             body.voice,
             body.speed,
             body.response_format,
+            body.instructions,
         )
         return Response(data, media_type=FORMATS[body.response_format][2])
 

@@ -2,6 +2,7 @@
 
 const $ = selector => document.querySelector(selector);
 const paths = {
+  code: "m7 7-5 5 5 5m10-10 5 5-5 5m-3-14-4 18",
   wave: "M2 10v4m4-8v12M10 2v20m4-15v10m4-12v14m4-9v4",
   box: "M12 2 3 7v10l9 5 9-5V7ZM3 7l9 5 9-5m-9 5v10M7.5 4.5l9 5",
   levels: "M3 10v4m4-9v14m5-16v18m5-13v8m4-6v4",
@@ -38,6 +39,7 @@ const glyph = {stt: "mic", tts: "speaker"};
 const pages = {
   models: ["Model library", "Download speech models and choose your active pair."],
   playground: ["Playground", "Try the active models with an audio file or a line of text."],
+  endpoints: ["Endpoints", "Connect your app to this gateway with OpenAI-compatible URLs."],
   downloads: ["Downloads", "Track model downloads and verification during this server session."],
 };
 let data, page, task = "all", timer, noticeTimer, sequence = 0;
@@ -150,7 +152,7 @@ function renderList() {
   const models = data.models.filter(m =>
     (task === "all" || m.task === task) &&
     ({all:true,installed:m.installed,available:!m.installed,active:active(m)})[status] &&
-    [m.id,m.title,m.publisher,m.languages].join(" ").toLowerCase().includes(query));
+    [m.id,m.title,m.publisher,m.languages,...(m.aliases || [])].join(" ").toLowerCase().includes(query));
   $("#list").innerHTML = models.map(m => `<tr title="${esc(m.id)}">
     <td><button class="info" data-info="${esc(m.id)}" aria-label="View ${esc(m.title)} details">${identity(m)}</button></td>
     <td><span class="badge ${m.task}">${icon(glyph[m.task])}${m.task.toUpperCase()}</span></td>
@@ -166,6 +168,7 @@ function showDetails(m) {
   const status = m.configured ? "Configured" : m.installed ? "Installed" : "Available";
   const rows = [
     ["Model ID", m.id],
+    ["OpenAI aliases", m.aliases?.join(", ")],
     ["Status", active(m) ? "Active" : status],
     ["Runtime", m.rust ? "Python and Rust" : m.publisher === "Server" ? "Configured server" : "Python"],
     ["Languages", m.languages],
@@ -194,6 +197,30 @@ function renderDownloads() {
   }).join("") || '<div class="ss-card empty">No downloads this session. <a href="#models">Browse models</a></div>';
   return count;
 }
+function endpoint(label, path) {
+  return `<div class="endpoint"><label>${label}
+    <textarea readonly rows="1">${esc(location.origin + "/v1" + path)}</textarea></label>
+    <button class="ss-button" type="button" aria-label="Copy ${label}">Copy</button></div>`;
+}
+$("#base-url").innerHTML = endpoint("Base URL", "");
+$("#audio-urls").innerHTML = endpoint("Speech to text · multipart", "/audio/transcriptions")
+  + endpoint("Text to speech · JSON", "/audio/speech");
+$("#models-url").innerHTML = endpoint("Models", "/models");
+$("#endpoints").onclick = async e => {
+  const row = e.target.closest(".endpoint");
+  if (!row) return;
+  const input = row.querySelector("textarea");
+  if (e.target.tagName !== "BUTTON") return input.select();
+  try {
+    await navigator.clipboard.writeText(input.value);
+    notify("URL copied.");
+  } catch {
+    input.focus();
+    input.select();
+    notify("URL selected. Use your device’s copy command.");
+  }
+};
+
 async function refresh() {
   const current = ++sequence;
   clearTimeout(timer);

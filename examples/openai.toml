@@ -1,0 +1,14 @@
+# Optional OpenAI-hosted models. Export OPENAI_API_KEY before use.
+# Only requests selecting these models send audio/text to OpenAI.
+[servers.gpt-4o-mini-transcribe]
+task = "stt"
+model = "gpt-4o-mini-transcribe"
+url = "https://api.openai.com/v1/audio/transcriptions"
+token_env = "OPENAI_API_KEY"
+
+[servers.gpt-4o-mini-tts]
+task = "tts"
+model = "gpt-4o-mini-tts"
+url = "https://api.openai.com/v1/audio/speech"
+token_env = "OPENAI_API_KEY"
+voice = "alloy"
