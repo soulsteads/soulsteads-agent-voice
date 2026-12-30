@@ -1,0 +1,57 @@
+{
+  "whisper-tiny.en": {
+    "task": "stt",
+    "directory": "sherpa-onnx-whisper-tiny.en",
+    "sha256": "2bd6cf965c8bb3e068ef9fa2191387ee63a9dfa2a4e37582a8109641c20005dd"
+  },
+  "moonshine-tiny": {
+    "task": "stt",
+    "directory": "sherpa-onnx-moonshine-tiny-en-quantized-2026-02-27",
+    "sha256": "9ec31b342d8fa3240c3b81b8f82e1cf7e3ac467c93ca5a999b741d5887164f8d"
+  },
+  "sensevoice": {
+    "task": "stt",
+    "directory": "sherpa-onnx-sense-voice-zh-en-ja-ko-yue-int8-2025-09-09",
+    "sha256": "7305f7905bfcf77fa0b39388a313f3da35c68d971661a65475b56fb2162c8e63"
+  },
+  "parakeet-v3": {
+    "task": "stt",
+    "directory": "sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8",
+    "sha256": "45894326b0394a80b928be7f80dad937e94275acd0ebbd8de356c95f4d539f9d"
+  },
+  "qwen3-asr": {
+    "task": "stt",
+    "directory": "sherpa-onnx-qwen3-asr-0.6B-int8-2026-03-25",
+    "sha256": "393f8a14e2f5fb96746aaab342997a40641001fbd5bf9592a080a8329178ee96"
+  },
+  "piper": {
+    "task": "tts",
+    "directory": "vits-piper-en_US-lessac-medium",
+    "sha256": "9e3febfacf0abf4270172d2958bcec246032b7e88efc2720840cc80c93de334e"
+  },
+  "kokoro": {
+    "task": "tts",
+    "directory": "kokoro-en-v0_19",
+    "sha256": "912804855a04745fa77a30be545b3f9a5d15c4d66db00b88cbcd4921df605ac7"
+  },
+  "kitten": {
+    "task": "tts",
+    "directory": "kitten-nano-en-v0_8-int8",
+    "sha256": "6fa5be852612ce761094ba74ee6123b4fc4acfefa79bf64dc63acae4a83af2fd"
+  },
+  "supertonic-3": {
+    "task": "tts",
+    "directory": "sherpa-onnx-supertonic-3-tts-int8-2026-05-11",
+    "sha256": "82fa96f91c4ef8abaae3a14a3f4153facf88bed821d1f7331cec2700f432c427"
+  },
+  "cohere-transcribe-2-nano": {
+    "task": "stt",
+    "directory": "sherpa-onnx-cohere-transcribe-2.0-nano-int8",
+    "sha256": "9ebcb7a6e2717f685111d515e39e872bc54e9c2bd45c2b16a52e8b619b9cafb3"
+  },
+  "whisper-large-v3-turbo": {
+    "task": "stt",
+    "directory": "sherpa-onnx-whisper-turbo",
+    "sha256": "b11acbbcd660b44a8e0df33724feb5aaa709cf65668f2823d59f656312544f22"
+  }
+}
