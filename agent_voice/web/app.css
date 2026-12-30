@@ -136,7 +136,7 @@ tbody tr:hover { background: var(--ss-inset); }
 #downloads article > span::first-letter { text-transform: uppercase; }
 #playground { align-items: start; }
 #playground label { display: block; margin: 20px 0; font-weight: 550; }
-#playground :is(input,textarea) { font-weight: 400; display: block; width: 100%; padding: 10px; border: 1px solid var(--ss-border); border-radius: 8px; margin-top: 6px; resize: vertical; }
+#playground :is(input,textarea,select) { font-weight: 400; display: block; width: 100%; padding: 10px; border: 1px solid var(--ss-border); border-radius: 8px; margin-top: 6px; resize: vertical; }
 audio, output:not(:empty) { display: block; width: 100%; margin-top: 16px; overflow-wrap: anywhere; }
 #notice { position: fixed; z-index: 5; bottom: 24px; left: 50%; transform: translateX(-50%); padding: 12px 20px; background: var(--ss-ink); color: var(--ss-surface); border-radius: 9px; box-shadow: var(--ss-dialog-shadow); width: max-content; max-width: 90vw; }
 @media(max-width:1050px) {

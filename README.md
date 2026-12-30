@@ -29,7 +29,7 @@ Open **[http://127.0.0.1:8765](http://127.0.0.1:8765)** on the server machine. T
 
 1. Search **Models** for **Moonshine Tiny** and **Piper Lessac**. Download both for a small English setup. The **Downloads** tab tracks the queue, extraction and retries. Downloads run one at a time and continue if you close the tab. Keep the server running.
 2. Choose **Use model** or switch the active pair at the top. Selecting a model name shows its API ID, runtime support and archive checksum. **Unload from memory** releases an idle model in the Python process. Files stay installed and reload on the next request.
-3. In **Playground**, generate and play speech or upload an audio file for transcription. The playground calls the same two audio routes as other clients.
+3. In **Playground**, generate and play speech or upload an audio file for transcription. Choose an optional [agent](#talk-to-soulsteads-harness) to hear a spoken reply.
 
 The library offers 26 ASR and 22 TTS downloads. Additional configured adapters appear alongside them. Review server destinations before selecting one, since it will receive your audio or text. The library does not test adapter readiness or install external GPU runtimes.
 
@@ -172,6 +172,23 @@ cargo run --release --locked --manifest-path rust/Cargo.toml -- --config example
 
 Use port 8766 directly for Rust inference. With both servers running, the Python gateway can use `rust-asr` and `rust-tts` from [examples/voice.toml](examples/voice.toml) in any agent session, including LiveKit. Run `python scripts/compare.py --runs 5` for alternating warm requests with a shared audio clip. This measures end-to-end HTTP time including encoding. Run on an idle target machine before choosing a deployment.
 
+## Connect Soulsteads Model Router
+
+Use [Model Router](https://github.com/soulsteads/soulsteads-model-router) to put a scoped bearer key in front of the two local audio endpoints. Start Voice first and choose an installed local preset for each task. In a separate terminal, create a fresh private directory and export the pair.
+
+```sh
+voice_router=$(mktemp -d)
+openssl rand -hex 32 > "$voice_router/client.key"
+chmod 600 "$voice_router/client.key"
+agent-voice router-config --key-file "$voice_router/client.key" > "$voice_router/router.json"
+soulsteads-router --check-config "$voice_router/router.json"
+soulsteads-router "$voice_router/router.json"
+```
+
+Use `http://127.0.0.1:14821/v1` with the contents of `client.key` as the bearer key, `local-stt` for transcription and `local-tts` for speech. The export prints JSON accepted by the Router and includes only the key path. It creates a standalone loopback configuration. To use an existing Router, merge the audio routes, aliases and credential into its configuration and validate before restarting.
+
+Use the same `--config` before `router-config` as you used before `serve`. The export pins the current model IDs. Regenerate after changing the pair. Configured forwarding servers and non-catalog adapters are excluded. Set `--port` to change the Router listener and `--voice-port` to change the audio backend port. Use port 8766 for a Rust backend with two Rust-compatible presets.
+
 ## Agent conversations
 
 [examples/voice.toml](examples/voice.toml) configures a local ACP echo process and a sample A2A URL. Try a complete audio turn with the WAV above.
@@ -183,6 +200,16 @@ curl -f http://127.0.0.1:8765/v1/voice/turns \
 ```
 
 Each HTTP turn starts a new conversation. For **Agent Client Protocol** use a trusted stdio command array and optional absolute `cwd`. The client collects assistant text chunks, excludes thoughts and cancels permission prompts. Run the agent with the minimum permissions needed. For **A2A** configure its JSON-RPC endpoint and `version = "1.0"` or `"0.3"`. The client handles blocking message and task replies, text artifacts and context IDs. Only the transcript goes to the agent.
+
+### Talk to Soulsteads Harness
+
+In **Playground**, upload an audio clip and select a configured agent under **Send transcript to**. Choose **Send to agent** to get a playable reply using the active speech model. The default **No agent** keeps the transcript in the transcription workflow.
+
+To let [Agent Harness](https://github.com/soulsteads/soulsteads-agent-harness) use a [decision routing policy](https://github.com/soulsteads/soulsteads-model-router/blob/main/docs/ROUTING.md#route-generation-with-a-decision-model), configure a Router Chat Completions policy named `smart` or substitute your own chat alias. Give Harness its own credential with the policy, judge, target and route grants. The standalone audio credential above only grants speech and transcription.
+
+1. Copy [the Harness profile](examples/harness-agent.toml) and [the Voice configuration](examples/harness.toml) into a private directory. Edit the absolute paths. Set both workspace paths to the same directory and create the private Harness state directory. The example grants no tools.
+2. Set `HARNESS_BASE_URL` to the Router URL including `/v1` and supply `HARNESS_API_KEY` privately in the gateway environment. The ACP process receives only the names listed in `pass_env` in addition to the ACP SDK's standard environment. A missing value stops startup of that agent.
+3. Start `agent-voice --config /absolute/private/harness.toml serve`. Choose **harness** in Playground and send a clip. A decision policy can send the latest transcript to its configured judge even if the chosen generator is local. Review those destinations and the Harness session retention settings before use.
 
 ### Live microphone and speaker interruption
 

@@ -87,8 +87,12 @@
             <label>Audio file <input type="file" name="file" accept="audio/*" required></label>
             <label>Language hint <input name="language" placeholder="Optional language code, e.g. en" maxlength="32" list="hints"></label>
             <datalist id="hints"></datalist>
+            <label id="agent-choice" hidden>Send transcript to
+              <select name="agent"><option value="">No agent · transcribe only</option></select>
+            </label>
             <button class="ss-button" data-variant="primary">Transcribe</button>
             <output></output>
+            <audio controls hidden></audio>
           </form>
           <form class="ss-card" id="synthesize">
             <h2>Generate speech</h2>

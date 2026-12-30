@@ -2,6 +2,7 @@
 
 import asyncio
 import logging
+import os
 from contextlib import AsyncExitStack, suppress
 from uuid import uuid4
 
@@ -66,10 +67,20 @@ class Conversation:
             if self.connection is None:
                 self.client = Client()
                 cwd = str(spec.cwd.resolve())
+                environment = {key: os.getenv(key) for key in spec.pass_env}
+                if not all(environment.values()):
+                    raise VoiceError("Missing configured ACP environment variable", 503)
                 conn, _ = await self.stack.enter_async_context(
-                    acp.spawn_agent_process(self.client, *spec.command, cwd=cwd)
+                    acp.spawn_agent_process(self.client, *spec.command, cwd=cwd, env=environment)
                 )
-                await conn.initialize(protocol_version=acp.PROTOCOL_VERSION)
+                await conn.initialize(
+                    protocol_version=acp.PROTOCOL_VERSION,
+                    client_capabilities=acp.schema.ClientCapabilities(
+                        session=acp.schema.ClientSessionCapabilities(
+                            config_options=acp.schema.SessionConfigOptionsCapabilities()
+                        )
+                    ),
+                )
                 session = await conn.new_session(cwd=cwd, mcp_servers=[])
                 self.client.session_id = session.session_id
                 self.connection = conn

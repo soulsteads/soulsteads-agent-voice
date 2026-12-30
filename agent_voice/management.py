@@ -119,6 +119,7 @@ def mount_library(app: FastAPI, engine: Engine):
         return {
             "models": models,
             "defaults": engine.defaults,
+            "agents": {key: spec.protocol for key, spec in engine.config.agents.items()},
             "jobs": jobs,
             "disk": {"total": disk.total, "free": disk.free},
         }

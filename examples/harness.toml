@@ -1,0 +1,11 @@
+# Edit every path. Match cwd to the workspace in harness-agent.toml.
+[agents.harness]
+protocol = "acp"
+cwd = "/absolute/path/to/workspace"
+command = [
+  "/absolute/path/to/soulsteads-harness",
+  "--config", "/absolute/private/harness-agent.toml",
+  "--home", "/absolute/private/harness-state",
+  "acp",
+]
+pass_env = ["HARNESS_BASE_URL", "HARNESS_API_KEY"]

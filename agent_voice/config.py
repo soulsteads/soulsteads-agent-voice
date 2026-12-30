@@ -16,6 +16,7 @@ class ACP(Settings):
     protocol: Literal["acp"]
     command: list[str] = Field(min_length=1)
     cwd: Path = Path.cwd()
+    pass_env: list[Annotated[str, Field(pattern=r"^[A-Za-z_][A-Za-z0-9_]*$")]] = []
 
 
 class A2A(Settings):

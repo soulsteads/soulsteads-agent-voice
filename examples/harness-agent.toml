@@ -1,0 +1,13 @@
+# Separate profile read by soulsteads-harness.
+[agent]
+id = "voice"
+instructions = "Reply in a few sentences suitable for speaking aloud."
+
+[provider]
+base_url_env = "HARNESS_BASE_URL"
+api_key_env = "HARNESS_API_KEY"
+model = "smart"
+
+[grants]
+workspace = "/absolute/path/to/workspace"
+tools = []

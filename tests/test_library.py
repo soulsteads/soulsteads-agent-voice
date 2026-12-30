@@ -164,3 +164,21 @@ def test_realtime_snapshots_defaults_per_connection(tmp_path):
     assert first.tts_model == "piper"
     assert second.tts_model == "piper-es"
     assert first.stt_model == second.stt_model == "moonshine-tiny"
+
+
+def test_library_only_exposes_agent_alias_and_protocol(tmp_path):
+    config = Config(
+        model_dir=tmp_path,
+        agents={
+            "helper": {
+                "protocol": "acp",
+                "command": ["private-binary"],
+                "pass_env": ["PRIVATE_KEY"],
+            },
+            "remote": {"protocol": "a2a", "url": "https://private.invalid/rpc"},
+        },
+    )
+    with local(create_app(config)) as client:
+        response = client.get("/api/library")
+        assert response.json()["agents"] == {"helper": "acp", "remote": "a2a"}
+        assert "private" not in response.text.lower()

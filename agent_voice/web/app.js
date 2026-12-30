@@ -238,6 +238,15 @@ async function refresh() {
       if (data.defaults.tts !== next.defaults.tts) $("#synthesize").elements.voice.value = "";
       if (data.defaults.stt !== next.defaults.stt) $("#recognize").elements.language.value = "";
     }
+    if (JSON.stringify(data?.agents) !== JSON.stringify(next.agents)) {
+      const agents = Object.entries(next.agents || {});
+      const select = $("#recognize").elements.agent;
+      select.replaceChildren(new Option("No agent · transcribe only",""),
+        ...agents.map(([name, protocol]) => new Option(name+" · "+protocol.toUpperCase(), name)));
+      select.value = "";
+      select.onchange();
+      $("#agent-choice").hidden = !agents.length;
+    }
     const updateRows = changed || JSON.stringify(data.jobs) !== JSON.stringify(next.jobs);
     data = next;
     const {total,free} = data.disk;
@@ -300,6 +309,12 @@ for (const [id,key] of [["recognize","stt"],["synthesize","tts"]]) {
   const form = $("#"+id);
   const result = form.querySelector("output");
   const submit = form.querySelector("button");
+  const player = form.querySelector("audio");
+  if (key === "stt") {
+    form.elements.agent.onchange = () => {
+      submit.textContent = form.elements.agent.value ? "Send to agent" : "Transcribe";
+    };
+  }
   form.onsubmit = async e => {
     e.preventDefault();
     const selected = data?.defaults[key];
@@ -307,17 +322,32 @@ for (const [id,key] of [["recognize","stt"],["synthesize","tts"]]) {
     submit.disabled = true;
     result.textContent = "Running "+model(selected).title+"…";
     const body = new FormData(form);
+    player.hidden = true;
+    player.pause();
+    if (player.src) {
+      URL.revokeObjectURL(player.src);
+      player.removeAttribute("src");
+    }
     body.set("model",selected);
     try {
       if (key === "stt") {
         if (!body.get("language").trim()) body.delete("language");
+        if (body.get("agent")) {
+          if (!data.defaults.tts) throw new Error("Choose a speech model for the reply.");
+          body.delete("model");
+          body.set("stt_model", selected);
+          body.set("tts_model", data.defaults.tts);
+          result.textContent = "Waiting for "+body.get("agent")+"…";
+          const res = await request("/v1/voice/turns",{method:"POST",body});
+          player.src = URL.createObjectURL(await res.blob());
+          player.hidden = false;
+          result.textContent = "Reply from "+body.get("agent");
+          return;
+        }
+        body.delete("agent");
         const res = await request("/v1/audio/transcriptions",{method:"POST",body});
         result.textContent = (await res.json()).text || "No speech detected.";
       } else {
-        const player = form.querySelector("audio");
-        player.hidden = true;
-        player.pause();
-        if (player.src) URL.revokeObjectURL(player.src);
         body.set("voice",body.get("voice").trim() || "default");
         body.set("response_format","wav");
         const res = await request("/v1/audio/speech",{method:"POST",

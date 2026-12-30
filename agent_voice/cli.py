@@ -1,5 +1,6 @@
 import argparse
 import asyncio
+import json
 import os
 from pathlib import Path
 
@@ -17,6 +18,12 @@ def main():
     serve = commands.add_parser("serve")
     serve.add_argument("--host", default="127.0.0.1")
     serve.add_argument("--port", type=int, default=8765)
+    router = commands.add_parser(
+        "router-config", help="Print Model Router config for active local presets"
+    )
+    router.add_argument("--key-file", type=Path, required=True)
+    router.add_argument("--port", type=int, default=14821)
+    router.add_argument("--voice-port", type=int, default=8765)
     livekit = commands.add_parser("livekit")
     for key in ("agent", "stt-model", "tts-model", "caller"):
         livekit.add_argument(f"--{key}", required=key in ("agent", "caller"))
@@ -32,6 +39,15 @@ def main():
         for key in args.models:
             print(f"Installing {key} in {config.model_dir}", flush=True)
             CATALOG[key].install(config.model_dir)
+    elif args.command == "router-config":
+        from .engine import Engine
+        from .router import router_config
+
+        try:
+            export = router_config(Engine(config), args.key_file, args.port, args.voice_port)
+        except ValueError as exc:
+            parser.error(str(exc))
+        print(json.dumps(export, indent=2))
     elif args.command == "serve":
         import uvicorn
 
