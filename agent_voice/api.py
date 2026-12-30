@@ -9,8 +9,10 @@ from fastapi.responses import JSONResponse, PlainTextResponse, Response
 from pydantic import Field, ValidationError
 
 from .audio import FORMATS, MAX_BYTES, OUTPUT_RATE, Format, VoiceError, decode
+from .catalog import CATALOG
 from .config import Config, Settings
 from .engine import Engine
+from .native import pocket_voices
 from .realtime import Session, Turn
 from .vad import speech_only
 
@@ -78,13 +80,16 @@ def create_app(config: Config | None = None):
 
     @app.get("/v1/models")
     def models():
-        return {
-            "object": "list",
-            "data": [
-                {"id": key, "object": "model", "created": 0, "owned_by": "local", "task": task}
-                for key, task in engine.models.items()
-            ],
-        }
+        data = []
+        for key, task in engine.models.items():
+            item = {"id": key, "object": "model", "created": 0, "owned_by": "local", "task": task}
+            bundle = CATALOG.get(key)
+            if bundle and bundle.language_hints:
+                item["language_hints"] = bundle.language_hints
+            if key == "pocket-tts-int8":
+                item["voices"] = sorted(pocket_voices(engine.config))
+            data.append(item)
+        return {"object": "list", "data": data}
 
     @app.post("/v1/audio/transcriptions")
     async def transcriptions(
@@ -116,15 +121,24 @@ def create_app(config: Config | None = None):
         stt_model: Annotated[str, Form()],
         tts_model: Annotated[str, Form()],
         voice: Annotated[str, Form(min_length=1, max_length=128)] = "default",
+        language: Annotated[str | None, Form(max_length=32)] = None,
         response_format: Annotated[Format, Form()] = "wav",
     ):
         try:
-            turn = Turn(agent=agent, stt_model=stt_model, tts_model=tts_model, voice=voice)
+            turn = Turn(
+                agent=agent,
+                stt_model=stt_model,
+                tts_model=tts_model,
+                voice=voice,
+                language=language,
+            )
         except ValidationError as exc:
             raise VoiceError("Invalid turn settings") from exc
         conversation = turn.connect(engine)
         try:
-            transcript = await engine.transcribe(turn.stt_model, await read_audio(file))
+            transcript = await engine.transcribe(
+                turn.stt_model, await read_audio(file), turn.language
+            )
             reply = await conversation.ask(transcript)
             audio = await engine.speech(
                 turn.tts_model, reply, turn.voice, turn.speed, response_format

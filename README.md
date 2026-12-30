@@ -55,10 +55,25 @@ Install any combination by ID with `agent-voice install`, then restart the serve
 | `whisper-large-v3-turbo` | Whisper large-v3-turbo, INT8. Defaults to English. Supply `language` for other languages. |
 | `whisper-tiny.en`, `moonshine-tiny` | Small English recognizers |
 | `sensevoice` | SenseVoice multilingual INT8 |
-| `piper` | English Lessac Medium, voice 0 |
+| `parakeet-110m`, `zipformer-tiny` | Compact English recognizers |
+| `moonshine-base-es`, `moonshine-tiny-ja`, `moonshine-tiny-ko` | Spanish, Japanese and Korean Moonshine v2 models |
+| `fastconformer` | NVIDIA CTC, automatic recognition for Belarusian, German, English, Spanish, French, Croatian, Italian, Polish, Russian and Ukrainian |
+| `canary-flash` | NVIDIA Canary 180M Flash. Select `language` from `en` (default), `es`, `fr` or `de`. |
+| `omnilingual-300m` | Meta Omnilingual ASR 300M CTC v2, automatic language |
+| `piper`, `piper-es`, `piper-de`, `piper-fr` | English Lessac, Spanish DaveFX, German Thorsten or French Siwis. Use voice 0. |
+| `pocket-tts-int8` | Kyutai Pocket TTS, English. Use `bria` (default), `loona` or a named speaker, speed 1. |
+| `kokoro-multi` | Kokoro 1.1 INT8 with Chinese and US English lexicons |
+| `kitten-mini` | Kitten Mini 0.8, English |
 | `kokoro` | English Kokoro 82M, voices 0–10 |
 | `kitten` | Kitten Nano 0.8, voices 0–7 |
 | `supertonic-3` | Supertonic 3 INT8, voices 0–9 |
+
+Both runtimes report supported hints in `GET /v1/models` for presets with a fixed set. Pass `language` in a transcription request, an HTTP or WebSocket turn, or `--language` to the LiveKit client. Omit it for automatic recognition. For Pocket TTS, configure authorized reference audio by name in the server TOML. Both runtimes use up to the first ten seconds of a mono PCM16 WAV at 24 kHz, with a one-second minimum.
+
+```toml
+[pocket_voices]
+narrator = "/path/to/authorized.wav"
+```
 
 The installer uses [Sherpa's ASR](https://github.com/k2-fsa/sherpa-onnx/releases/tag/asr-models) and [TTS](https://github.com/k2-fsa/sherpa-onnx/releases/tag/tts-models) releases. The pinned runtime includes phonemization for the local English voices. After installation the built-in presets run offline. Optional libraries may download weights on first use. Clients cannot supply a model path, network address or command to load.
 
@@ -76,7 +91,7 @@ Other local servers can be added with `[servers.my-model]`, `task = "stt"` or `"
 
 ## Rust service and comparison
 
-Use stable Rust 1.88 or newer, a C/C++ toolchain, and FFmpeg on PATH for compressed formats and uncommon WAV inputs. The Sherpa crate downloads its native release at build time. For an offline build, prefetch dependencies and point `SHERPA_ONNX_ARCHIVE_DIR` at the directory with the corresponding release archive. Rust reads the same installed model directories, `model_dir`, `threads` and `provider`. The remaining TOML sections are handled by Python.
+Use stable Rust 1.88 or newer, a C/C++ toolchain, and FFmpeg on PATH for compressed formats and uncommon WAV inputs. The Sherpa crate downloads its native release at build time. For an offline build, prefetch dependencies and point `SHERPA_ONNX_ARCHIVE_DIR` at the directory with the corresponding release archive. Rust reads the same installed model directories, `model_dir`, `threads` and `provider`, plus the optional `pocket_voices` map. The remaining TOML sections are handled by Python.
 
 ```sh
 cargo run --release --locked --manifest-path rust/Cargo.toml -- --config examples/voice.toml

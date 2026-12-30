@@ -35,6 +35,7 @@ struct Config {
     model_dir: PathBuf,
     provider: String,
     threads: i32,
+    pocket_voices: BTreeMap<String, PathBuf>,
 }
 impl Default for Config {
     fn default() -> Self {
@@ -43,6 +44,7 @@ impl Default for Config {
                 .join(".cache/agent-voice"),
             provider: "cpu".into(),
             threads: 2,
+            pocket_voices: BTreeMap::new(),
         }
     }
 }
@@ -50,6 +52,11 @@ impl Default for Config {
 struct Bundle {
     task: String,
     directory: String,
+    family: String,
+    #[serde(default)]
+    model_file: String,
+    #[serde(default)]
+    language_hints: Vec<String>,
 }
 struct Service {
     config: Config,
@@ -97,8 +104,7 @@ impl Service {
                 models.insert(
                     name,
                     Entry {
-                        task: b.task,
-                        directory: b.directory,
+                        bundle: b,
                         model: Mutex::new(None),
                     },
                 );
@@ -112,7 +118,7 @@ impl Service {
             .models
             .get(name)
             .ok_or_else(|| Error(StatusCode::NOT_FOUND, "Unknown or uninstalled model".into()))?;
-        if entry.task != task {
+        if entry.bundle.task != task {
             return Err(bad("Wrong model task"));
         }
         Ok(entry)
@@ -122,6 +128,7 @@ impl Service {
         &self,
         name: &str,
         task: &str,
+        language: &str,
         f: impl FnOnce(&native::Model) -> Result<T>,
     ) -> Result<T, Error> {
         let entry = self.require(name, task)?;
@@ -131,19 +138,39 @@ impl Service {
                 "Model unavailable".into(),
             )
         })?;
-        if guard.is_none() {
-            *guard = Some(
-                entry
-                    .load(name, &self.config)
-                    .map_err(|e| Error(StatusCode::SERVICE_UNAVAILABLE, e.to_string()))?,
-            );
+        // Canary language is configured when the recognizer is built. Keep one
+        // cached instance per model, including when successive calls switch languages.
+        let selected = if entry.bundle.family == "canary-flash" && !language.is_empty() {
+            language
+        } else {
+            "en"
+        };
+        if guard.as_ref().is_none_or(|(lang, _)| lang != selected) {
+            let model = entry
+                .load(name, &self.config, selected)
+                .map_err(|e| Error(StatusCode::SERVICE_UNAVAILABLE, e.to_string()))?;
+            *guard = Some((selected.into(), model));
         }
-        f(guard.as_ref().unwrap()).map_err(|e| bad(&e.to_string()))
+        f(&guard.as_ref().unwrap().1).map_err(|e| bad(&e.to_string()))
     }
 }
 
 async fn models(State(app): State<App>) -> Json<Value> {
-    let data:Vec<_>=app.models.iter().map(|(name,m)|json!({"id":name,"task":m.task,"object":"model","owned_by":"local","created":0})).collect();
+    let mut data = Vec::new();
+    for (name, entry) in &app.models {
+        let mut item = json!({
+            "id": name, "task": entry.bundle.task,
+            "object": "model", "owned_by": "local", "created": 0
+        });
+        if !entry.bundle.language_hints.is_empty() {
+            item["language_hints"] = json!(entry.bundle.language_hints);
+        }
+        if entry.bundle.family == "pocket-tts-int8" {
+            let voices = native::pocket_voices(&app.config, &entry.bundle);
+            item["voices"] = json!(voices.keys().collect::<Vec<_>>());
+        }
+        data.push(item);
+    }
     Json(json!({"object":"list","data":data}))
 }
 
@@ -179,16 +206,15 @@ async fn transcribe(State(app): State<App>, mut form: Multipart) -> Result<Respo
         }
     }
     let bytes = file.ok_or_else(|| bad("Missing file"))?;
-    app.require(&name, "stt")?;
+    let entry = app.require(&name, "stt")?;
     if !matches!(format.as_str(), "json" | "text") {
         return Err(bad("Invalid transcription format"));
     }
     if !language.is_empty()
-        && !(language.len() <= 8
-            && language.bytes().all(|v| v.is_ascii_lowercase())
-            && (name == "whisper-large-v3-turbo"
-                || (language == "en"
-                    && matches!(name.as_str(), "whisper-tiny.en" | "moonshine-tiny"))))
+        && !entry.bundle.language_hints.contains(&language)
+        && !(name == "whisper-large-v3-turbo"
+            && (2..=3).contains(&language.len())
+            && language.bytes().all(|b| b.is_ascii_lowercase()))
     {
         return Err(bad("Unsupported language hint"));
     }
@@ -197,7 +223,16 @@ async fn transcribe(State(app): State<App>, mut form: Multipart) -> Result<Respo
         if pcm.is_empty() {
             return Ok(String::new());
         }
-        app.infer(&name, "stt", |m| m.transcribe(&pcm, &language))
+        app.infer(&name, "stt", &language, |m| {
+            m.transcribe(
+                &pcm,
+                if name == "whisper-large-v3-turbo" {
+                    &language
+                } else {
+                    ""
+                },
+            )
+        })
     })
     .await
     .map_err(internal)??;
@@ -228,14 +263,13 @@ async fn speech(State(app): State<App>, Json(body): Json<Speech>) -> Result<Resp
     {
         return Err(bad("Invalid input or speed"));
     }
-    let sid = match body.voice.as_deref() {
-        None | Some("default") => 0,
-        Some(id) => id.parse().map_err(|_| bad("Use a numeric speaker ID"))?,
-    };
     let (format, mime) = audio::format(body.response_format.as_deref().unwrap_or("mp3"))
         .map_err(|_| bad("Invalid audio format"))?;
     let data = spawn_blocking(move || {
-        let (pcm, rate) = app.infer(&body.model, "tts", |m| m.speak(&body.input, sid, speed))?;
+        let voice = body.voice.as_deref().unwrap_or("default");
+        let entry = app.require(&body.model, "tts")?;
+        let settings = native::speech_settings(&app.config, &entry.bundle, voice, speed)?;
+        let (pcm, rate) = app.infer(&body.model, "tts", "", |m| m.speak(&body.input, &settings))?;
         audio::encode(pcm, rate, format)
             .map_err(|_| Error(StatusCode::INTERNAL_SERVER_ERROR, "Encoding failed".into()))
     })
