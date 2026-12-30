@@ -1,0 +1,16 @@
+[whisper.whisper-turbo-cuda]
+model = "turbo"
+device = "cuda"
+compute_type = "float16"
+
+[qwen_tts.qwen3-tts]
+model = "Qwen/Qwen3-TTS-12Hz-0.6B-CustomVoice"
+device = "cuda:0"
+speaker = "Vivian"
+
+# Use the served model ID, including any quantization suffix.
+[servers."nemotron-3.5-transcribe-30b"]
+task = "stt"
+api = "nemotron"
+model = "nvidia/NVIDIA-Nemotron-3.5-Transcribe-30B-A4B"
+base_url = "http://127.0.0.1:8100/v1"

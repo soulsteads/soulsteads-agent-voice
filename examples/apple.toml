@@ -1,0 +1,35 @@
+# Enable only the models that fit your Mac. These are lazy-loaded.
+[mlx.fish-drama-3]
+task = "tts"
+model = "mlx-community/fish-audio-drama-3-4bit"
+
+[mlx.breeze-tts-2]
+task = "tts"
+model = "mlx-community/Breeze-TTS-2-mlx"
+options = { instruct = "A calm and conversational voice." }
+
+[mlx.ming-3]
+task = "tts"
+model = "mlx-community/Ming-3.0-tts-tiny-4bit"
+options = { voice = "US_James" }
+
+[mlx.qwen3-tts]
+task = "tts"
+model = "mlx-community/Qwen3-TTS-12Hz-1.7B-CustomVoice-bf16"
+options = { voice = "Vivian" }
+
+[mlx.fish-s2-pro]
+task = "tts"
+model = "mlx-community/fish-audio-s2-pro"
+
+[mlx.phonon]
+task = "tts"
+model = "gradium/phonon-31m-en"
+
+[mlx.omnivoice]
+task = "tts"
+model = "mlx-community/OmniVoice-bfloat16"
+
+[mlx.pocket-tts]
+task = "tts"
+model = "mlx-community/pocket-tts"
