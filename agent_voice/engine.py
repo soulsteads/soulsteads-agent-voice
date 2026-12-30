@@ -1,6 +1,9 @@
 import asyncio
 import base64
+import json
 import logging
+import tempfile
+from pathlib import Path
 
 import httpx
 
@@ -28,6 +31,55 @@ class Engine:
                     raise ValueError(f"Duplicate or reserved model ID {name}")
                 self.models[name] = getattr(spec, "task", "stt")
         self.local = {k: Native(k, config) for k in self.models if k not in config.servers}
+
+        self.preferences = config.model_dir / "defaults.json"
+        self.defaults = {}
+        try:
+            saved = json.loads(self.preferences.read_text())
+        except FileNotFoundError:
+            saved = {}
+        except (OSError, ValueError):
+            logging.getLogger(__name__).warning("Could not read model defaults")
+            saved = {}
+        for task in ("stt", "tts"):
+            key = saved.get(task) if isinstance(saved, dict) else None
+            if isinstance(key, str) and self.models.get(key) == task:
+                self.defaults[task] = key
+            else:
+                # Never implicitly forward an omitted model to a configured server.
+                for name in CATALOG:
+                    if self.models.get(name) == task:
+                        self.defaults[task] = name
+                        break
+
+    def activate(self, name: str):
+        if name not in self.models:
+            raise VoiceError("Model is not installed", 404)
+        defaults = {**self.defaults, self.models[name]: name}
+        root = self.config.model_dir
+        try:
+            root.mkdir(parents=True, exist_ok=True)
+            with tempfile.TemporaryDirectory(dir=root) as staging:
+                path = Path(staging) / self.preferences.name
+                path.write_text(json.dumps(defaults))
+                path.replace(self.preferences)
+        except OSError as exc:
+            raise VoiceError("Could not save model defaults", 500) from exc
+        self.defaults = defaults
+
+    def register(self, name: str):
+        self.local[name] = Native(name, self.config)
+        task = self.models[name] = CATALOG[name].task
+        if task not in self.defaults:
+            self.activate(name)
+
+    def resolve(self, name: str | None, task: str) -> str:
+        if name is None:
+            name = self.defaults.get(task)
+            if not name:
+                raise VoiceError(f"Choose a {task.upper()} model first", 409)
+        self.require(name, task)
+        return name
 
     def require(self, name: str, task: str):
         if name not in self.models:

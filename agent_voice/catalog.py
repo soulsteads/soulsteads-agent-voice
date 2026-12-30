@@ -1,8 +1,7 @@
-"""Pinned, opt-in CPU model bundles. No model downloads from user requests."""
+"""Only the CLI and local management API install pinned bundles."""
 
 import hashlib
 import json
-import shutil
 import tarfile
 import tempfile
 from dataclasses import dataclass, field
@@ -19,12 +18,17 @@ class Bundle:
     model_file: str = ""
     language_hints: list[str] = field(default_factory=list)
 
+    title: str = ""
+    publisher: str = ""
+    languages: str = ""
+    archive_size: int = 0
+
     @property
     def url(self):
         tag = "asr-models" if self.task == "stt" else "tts-models"
         return f"https://github.com/k2-fsa/sherpa-onnx/releases/download/{tag}/{self.directory}.tar.bz2"
 
-    def install(self, root: Path):
+    def install(self, root: Path, progress=None):
         root.mkdir(parents=True, exist_ok=True)
         destination = root / self.directory
         if destination.is_dir():
@@ -32,10 +36,16 @@ class Bundle:
         with tempfile.TemporaryDirectory(dir=root) as staging:
             path = Path(staging)
             with urlopen(self.url, timeout=120) as response, tempfile.TemporaryFile(dir=root) as f:
-                shutil.copyfileobj(response, f)
-                f.seek(0)
-                if hashlib.file_digest(f, "sha256").hexdigest() != self.sha256:
+                digest = hashlib.sha256()
+                while chunk := response.read(256 * 1024):
+                    f.write(chunk)
+                    digest.update(chunk)
+                    if progress:
+                        progress("downloading", f.tell())
+                if digest.hexdigest() != self.sha256:
                     raise ValueError(f"Checksum mismatch for {self.directory}")
+                if progress:
+                    progress("extracting", f.tell())
                 f.seek(0)
                 with tarfile.open(fileobj=f, mode="r:bz2") as archive:
                     archive.extractall(path, filter="data")

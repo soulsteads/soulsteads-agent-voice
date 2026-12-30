@@ -19,7 +19,7 @@ def main():
     serve.add_argument("--port", type=int, default=8765)
     livekit = commands.add_parser("livekit")
     for key in ("agent", "stt-model", "tts-model", "caller"):
-        livekit.add_argument(f"--{key}", required=True)
+        livekit.add_argument(f"--{key}", required=key in ("agent", "caller"))
     livekit.add_argument("--language")
     livekit.add_argument("--voice", default="default")
     args = parser.parse_args()

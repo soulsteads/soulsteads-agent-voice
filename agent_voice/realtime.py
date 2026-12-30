@@ -15,15 +15,15 @@ from .vad import Detector
 
 class Turn(Settings):
     agent: str
-    stt_model: str
-    tts_model: str
+    stt_model: str | None = None
+    tts_model: str | None = None
     language: str | None = Field(None, max_length=32)
     voice: str = Field("default", max_length=128)
     speed: float = Field(1, ge=0.25, le=4)
 
     def connect(self, engine: Engine):
-        engine.require(self.stt_model, "stt")
-        engine.require(self.tts_model, "tts")
+        self.stt_model = engine.resolve(self.stt_model, "stt")
+        self.tts_model = engine.resolve(self.tts_model, "tts")
         if self.agent not in engine.config.agents:
             raise VoiceError("Unknown agent", 404)
         return Conversation(engine.config.agents[self.agent])

@@ -10,6 +10,7 @@ use axum::{
     routing::{get, post},
 };
 use clap::Parser;
+use indexmap::IndexMap;
 use native::Entry;
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -60,7 +61,7 @@ struct Bundle {
 }
 struct Service {
     config: Config,
-    models: BTreeMap<String, Entry>,
+    models: IndexMap<String, Entry>,
 }
 type App = Arc<Service>;
 
@@ -95,12 +96,12 @@ impl Service {
             config.threads > 0 && matches!(config.provider.as_str(), "cpu" | "cuda" | "coreml"),
             "Invalid threads/provider"
         );
-        let bundles: BTreeMap<String, Bundle> =
+        let bundles: IndexMap<String, Bundle> =
             serde_json::from_str(include_str!("../../agent_voice/models.json"))?;
-        let mut models = BTreeMap::new();
+        let mut models = IndexMap::new();
         for (name, b) in bundles {
             // Sherpa 1.x does not support Cohere v2's grouped-query KV cache.
-            if name != "cohere-transcribe-2-nano" && config.model_dir.join(&b.directory).is_dir() {
+            if name != "cohere-transcribe-2-nano" {
                 models.insert(
                     name,
                     Entry {
@@ -113,10 +114,36 @@ impl Service {
         Ok(Self { config, models })
     }
 
+    // The installer atomically publishes each directory. Check on demand so a
+    // running server sees completed downloads and never a staging directory.
+    fn installed(&self, entry: &Entry) -> bool {
+        self.config.model_dir.join(&entry.bundle.directory).is_dir()
+    }
+
+    fn resolve(&self, name: Option<String>, task: &str) -> Result<String, Error> {
+        if let Some(name) = name {
+            return Ok(name);
+        }
+        let saved = std::fs::read(self.config.model_dir.join("defaults.json"))
+            .ok()
+            .and_then(|raw| serde_json::from_slice::<Value>(&raw).ok());
+        if let Some(name) = saved.as_ref().and_then(|prefs| prefs[task].as_str()) {
+            // Never substitute a different model for a Python-only selection.
+            self.require(name, task)?;
+            return Ok(name.to_owned());
+        }
+        self.models
+            .iter()
+            .find(|(_, entry)| entry.bundle.task == task && self.installed(entry))
+            .map(|(id, _)| id.clone())
+            .ok_or_else(|| Error(StatusCode::CONFLICT, format!("Choose a {task} model first")))
+    }
+
     fn require(&self, name: &str, task: &str) -> Result<&Entry, Error> {
         let entry = self
             .models
             .get(name)
+            .filter(|entry| self.installed(entry))
             .ok_or_else(|| Error(StatusCode::NOT_FOUND, "Unknown or uninstalled model".into()))?;
         if entry.bundle.task != task {
             return Err(bad("Wrong model task"));
@@ -158,6 +185,9 @@ impl Service {
 async fn models(State(app): State<App>) -> Json<Value> {
     let mut data = Vec::new();
     for (name, entry) in &app.models {
+        if !app.installed(entry) {
+            continue;
+        }
         let mut item = json!({
             "id": name, "task": entry.bundle.task,
             "object": "model", "owned_by": "local", "created": 0
@@ -176,7 +206,7 @@ async fn models(State(app): State<App>) -> Json<Value> {
 
 async fn transcribe(State(app): State<App>, mut form: Multipart) -> Result<Response, Error> {
     let mut file = None;
-    let mut name = String::new();
+    let mut name = None;
     let mut language = String::new();
     let mut format = "json".to_string();
     let mut vad = false;
@@ -195,7 +225,7 @@ async fn transcribe(State(app): State<App>, mut form: Multipart) -> Result<Respo
         }
         let value = field.text().await.map_err(|_| bad("Invalid form field"))?;
         match key.as_str() {
-            "model" => name = value,
+            "model" => name = Some(value),
             "response_format" => format = value,
             "language" => language = value,
             "vad_filter" => vad = value.parse().map_err(|_| bad("Invalid VAD flag"))?,
@@ -206,6 +236,7 @@ async fn transcribe(State(app): State<App>, mut form: Multipart) -> Result<Respo
         }
     }
     let bytes = file.ok_or_else(|| bad("Missing file"))?;
+    let name = app.resolve(name, "stt")?;
     let entry = app.require(&name, "stt")?;
     if !matches!(format.as_str(), "json" | "text") {
         return Err(bad("Invalid transcription format"));
@@ -246,7 +277,7 @@ async fn transcribe(State(app): State<App>, mut form: Multipart) -> Result<Respo
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Speech {
-    model: String,
+    model: Option<String>,
     input: String,
     voice: Option<String>,
     speed: Option<f32>,
@@ -254,7 +285,8 @@ struct Speech {
 }
 
 async fn speech(State(app): State<App>, Json(body): Json<Speech>) -> Result<Response, Error> {
-    app.require(&body.model, "tts")?;
+    let name = app.resolve(body.model, "tts")?;
+    app.require(&name, "tts")?;
     let speed = body.speed.unwrap_or(1.);
     if body.input.trim().is_empty()
         || body.input.chars().count() > 4096
@@ -267,9 +299,9 @@ async fn speech(State(app): State<App>, Json(body): Json<Speech>) -> Result<Resp
         .map_err(|_| bad("Invalid audio format"))?;
     let data = spawn_blocking(move || {
         let voice = body.voice.as_deref().unwrap_or("default");
-        let entry = app.require(&body.model, "tts")?;
+        let entry = app.require(&name, "tts")?;
         let settings = native::speech_settings(&app.config, &entry.bundle, voice, speed)?;
-        let (pcm, rate) = app.infer(&body.model, "tts", "", |m| m.speak(&body.input, &settings))?;
+        let (pcm, rate) = app.infer(&name, "tts", "", |m| m.speak(&body.input, &settings))?;
         audio::encode(pcm, rate, format)
             .map_err(|_| Error(StatusCode::INTERNAL_SERVER_ERROR, "Encoding failed".into()))
     })
@@ -296,4 +328,46 @@ async fn main() -> Result<()> {
     println!("Listening on {}", listener.local_addr()?);
     axum::serve(listener, app).await?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn discover_installs_and_follow_gateway_defaults() -> Result<()> {
+        let dir = std::env::temp_dir().join(format!(
+            "agent-voice-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)?
+                .as_nanos()
+        ));
+        std::fs::create_dir(&dir)?;
+        let service = Service::new(Config {
+            model_dir: dir.clone(),
+            ..Config::default()
+        })?;
+        assert!(service.resolve(None, "tts").is_err());
+        for key in ["piper", "piper-es"] {
+            std::fs::create_dir(dir.join(&service.models[key].bundle.directory))?;
+        }
+        assert_eq!(service.resolve(None, "tts").ok().as_deref(), Some("piper"));
+        let file = dir.join("defaults.json");
+        std::fs::write(
+            &file,
+            r#"{"tts":"piper-es","stt":"cohere-transcribe-2-nano"}"#,
+        )?;
+        assert_eq!(
+            service.resolve(None, "tts").ok().as_deref(),
+            Some("piper-es")
+        );
+        assert!(service.resolve(None, "stt").is_err());
+        assert_eq!(
+            service.resolve(Some("piper".into()), "tts").ok().as_deref(),
+            Some("piper")
+        );
+        std::fs::remove_dir_all(dir)?;
+        Ok(())
+    }
 }

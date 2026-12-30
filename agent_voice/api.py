@@ -12,6 +12,7 @@ from .audio import FORMATS, MAX_BYTES, OUTPUT_RATE, Format, VoiceError, decode
 from .catalog import CATALOG
 from .config import Config, Settings
 from .engine import Engine
+from .management import mount_library
 from .native import pocket_voices
 from .realtime import Session, Turn
 from .vad import speech_only
@@ -19,7 +20,7 @@ from .vad import speech_only
 
 class Speech(Settings):
     input: str = Field(max_length=4096)
-    model: str
+    model: str | None = None
     voice: str = Field(default="default", max_length=128)
     speed: float = Field(1, ge=0.25, le=4)
     response_format: Format = "mp3"
@@ -54,6 +55,8 @@ def create_app(config: Config | None = None):
     app = FastAPI(title="Soulsteads Agent Voice")
     engine = app.state.engine = Engine(config or Config())
 
+    mount_library(app, engine)
+
     @app.exception_handler(VoiceError)
     async def error(request: Request, exc: VoiceError):
         kind = "invalid_request_error" if exc.status < 500 else "server_error"
@@ -79,7 +82,7 @@ def create_app(config: Config | None = None):
         return await call_next(request)
 
     @app.get("/v1/models")
-    def models():
+    async def models():
         data = []
         for key, task in engine.models.items():
             item = {"id": key, "object": "model", "created": 0, "owned_by": "local", "task": task}
@@ -94,13 +97,13 @@ def create_app(config: Config | None = None):
     @app.post("/v1/audio/transcriptions")
     async def transcriptions(
         file: UploadFile,
-        model: Annotated[str, Form()],
+        model: Annotated[str | None, Form()] = None,
         language: Annotated[str | None, Form(max_length=32)] = None,
         prompt: Annotated[str | None, Form(max_length=4096)] = None,
         response_format: Annotated[Literal["text", "json"], Form()] = "json",
         vad_filter: Annotated[bool, Form()] = False,
     ):
-        engine.require(model, "stt")
+        model = engine.resolve(model, "stt")
         pcm = await read_audio(file)
         if vad_filter:
             pcm = await asyncio.to_thread(speech_only, pcm, engine.config.vad)
@@ -110,7 +113,11 @@ def create_app(config: Config | None = None):
     @app.post("/v1/audio/speech")
     async def speech(body: Speech):
         data = await engine.speech(
-            body.model, body.input, body.voice, body.speed, body.response_format
+            engine.resolve(body.model, "tts"),
+            body.input,
+            body.voice,
+            body.speed,
+            body.response_format,
         )
         return Response(data, media_type=FORMATS[body.response_format][2])
 
@@ -118,8 +125,8 @@ def create_app(config: Config | None = None):
     async def voice_turn(
         file: UploadFile,
         agent: Annotated[str, Form()],
-        stt_model: Annotated[str, Form()],
-        tts_model: Annotated[str, Form()],
+        stt_model: Annotated[str | None, Form()] = None,
+        tts_model: Annotated[str | None, Form()] = None,
         voice: Annotated[str, Form(min_length=1, max_length=128)] = "default",
         language: Annotated[str | None, Form(max_length=32)] = None,
         response_format: Annotated[Format, Form()] = "wav",

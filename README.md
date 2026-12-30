@@ -11,16 +11,39 @@ Run local transcription and speech synthesis behind two OpenAI-compatible audio 
 | ACP, A2A, WebSocket and LiveKit | Native clients and session management | Use Python with the Rust model aliases |
 | Local inference | Sherpa ONNX, Cohere Nano, optional GPU runtimes | Sherpa ONNX through Rust bindings |
 
-Both servers bind to loopback by default. **These are unauthenticated local services.** Keep them on a trusted machine. Anyone with access to the Python service can send requests to its configured agents. Use authentication, origin controls, TLS and request limits before exposing it.
+Both servers bind to loopback by default. **These are unauthenticated local services.** Keep them on a trusted machine. Anyone with access to the Python service can send requests to its configured agents. Use authentication, origin controls, TLS and request limits before exposing it. Do not proxy the library or `/api/` management routes to other hosts.
 
-## First round trip
+## Open the model library
 
-From the repository root, use Python 3.12 and a virtual environment. The basic example downloads roughly 97 MB of model archives. The installer verifies SHA-256 before extraction. Model files stay under `~/.cache/agent-voice` by default.
+From a source checkout with Python 3.12, initialize the pinned [Soulsteads Platform](https://github.com/soulsteads/soulsteads-platform) UI and start the gateway.
 
 ```sh
+git submodule update --init vendor/soulsteads-platform
 python3.12 -m venv .venv
 source .venv/bin/activate
 python -m pip install -e '.[test,livekit]'
+agent-voice serve
+```
+
+Open **[http://127.0.0.1:8765](http://127.0.0.1:8765)** on the server machine. The library and management API accept only loopback clients and local hostnames. A built wheel includes the verified platform styles, so it works without a checkout, Node or a CDN.
+
+1. Search **Models** for **Moonshine Tiny** and **Piper Lessac**. Download both for a small English setup. The **Downloads** tab tracks the queue, extraction and retries. Downloads run one at a time and continue if you close the tab. Keep the server running.
+2. Choose **Use model** or switch the active pair at the top. Selecting a model name shows its API ID, runtime support and archive checksum. **Unload from memory** releases an idle model in the Python process. Files stay installed and reload on the next request.
+3. In **Playground**, generate and play speech or upload an audio file for transcription. The playground calls the same two audio routes as other clients.
+
+The library offers 15 ASR and 10 TTS downloads. Additional configured adapters appear alongside them. Review server destinations before selecting one, since it will receive your audio or text. The library does not test adapter readiness or install external GPU runtimes.
+
+### How switching works
+
+Selections are saved atomically in `defaults.json` under `model_dir` (normally `~/.cache/agent-voice`). Without a saved selection, each service uses the first installed compatible preset in catalog order for that task. Configured servers require explicit selection. Omit `model` on the audio routes to use the default. Explicit model IDs always take priority.
+
+Run one Python gateway per model directory. Downloads from its UI appear immediately in Python and in Rust using the same directory. Rust checks selections on each request and returns an error if a saved selection requires Python. The Python agent endpoints also accept omitted `stt_model` and `tts_model`. WebSocket and LiveKit sessions keep the pair chosen at connection time. Omit `--stt-model` and `--tts-model` to use the saved pair when starting LiveKit.
+
+## First round trip from the CLI
+
+With the environment above active, stop the gateway and restart with the example agents. The basic example downloads roughly 97 MB of model archives. The installer verifies SHA-256 before extraction. Model files stay under `~/.cache/agent-voice` by default.
+
+```sh
 agent-voice catalog
 agent-voice install moonshine-tiny piper
 agent-voice --config examples/voice.toml serve
@@ -45,7 +68,7 @@ The OpenAI SDK can use `base_url="http://127.0.0.1:8765/v1"` and a placeholder A
 
 ## Local models
 
-Install any combination by ID with `agent-voice install`, then restart the servers. Both read [the same catalog](agent_voice/models.json). Models load on first use, serialize calls per model and remain resident in each process. Size memory for all models actually used. Check the model publisher's terms before deployment or redistribution.
+Install any combination by ID with `agent-voice install`, then restart the Python gateway to discover CLI downloads. Both read [the same catalog](agent_voice/models.json). Models load on first use, serialize calls per model and remain resident in each process. Size memory for all models actually used. Check the model publisher's terms before deployment or redistribution.
 
 | Model ID | Implementation and selection |
 | --- | --- |
@@ -68,7 +91,7 @@ Install any combination by ID with `agent-voice install`, then restart the serve
 | `kitten` | Kitten Nano 0.8, voices 0–7 |
 | `supertonic-3` | Supertonic 3 INT8, voices 0–9 |
 
-Both runtimes report supported hints in `GET /v1/models` for presets with a fixed set. Pass `language` in a transcription request, an HTTP or WebSocket turn, or `--language` to the LiveKit client. Omit it for automatic recognition. For Pocket TTS, configure authorized reference audio by name in the server TOML. Both runtimes use up to the first ten seconds of a mono PCM16 WAV at 24 kHz, with a one-second minimum.
+Both runtimes report supported hints in `GET /v1/models` for presets with a fixed set. Pass `language` in a transcription request, an HTTP or WebSocket turn, or `--language` to the LiveKit client. For automatic-language presets, omit the hint. For Pocket TTS, configure authorized reference audio by name in the server TOML. Both runtimes use up to the first ten seconds of a mono PCM16 WAV at 24 kHz, with a one-second minimum.
 
 ```toml
 [pocket_voices]
@@ -138,7 +161,7 @@ The Python RTC client subscribes only to the named caller's microphone, publishe
 
 ```sh
 pytest -q
-ruff check agent_voice tests scripts
+ruff check agent_voice tests scripts setup.py
 cargo test --locked --manifest-path rust/Cargo.toml
 cargo clippy --locked --manifest-path rust/Cargo.toml --all-targets -- -D warnings
 ```
