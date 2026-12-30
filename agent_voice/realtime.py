@@ -17,6 +17,7 @@ class Turn(Settings):
     agent: str
     stt_model: str
     tts_model: str
+    language: str | None = Field(None, max_length=32)
     voice: str = Field("default", max_length=128)
     speed: float = Field(1, ge=0.25, le=4)
 
@@ -63,7 +64,7 @@ class Session:
 
     async def respond(self, pcm: bytes):
         try:
-            text = await self.engine.transcribe(self.turn.stt_model, pcm)
+            text = await self.engine.transcribe(self.turn.stt_model, pcm, self.turn.language)
             await self.output.event("transcript", text=text)
             if text:
                 reply = await self.agent.ask(text)

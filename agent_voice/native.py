@@ -2,6 +2,7 @@
 
 import re
 import threading
+import wave
 
 import numpy as np
 import sherpa_onnx as sherpa
@@ -11,7 +12,7 @@ from .catalog import CATALOG
 from .config import Config
 
 
-def load_model(name: str, config: Config):
+def load_model(name: str, config: Config, language: str = "en"):
     if name == "neutts-mini-1" and config.neutts:
         import os
 
@@ -52,7 +53,9 @@ def load_model(name: str, config: Config):
         return WhisperModel(
             w.model, device=w.device, compute_type=w.compute_type, cpu_threads=config.threads
         )
-    root = config.model_dir / CATALOG[name].directory
+    bundle = CATALOG[name]
+    family = bundle.family
+    root = config.model_dir / bundle.directory
     threads = config.threads
     tokens = str(root / "tokens.txt")
     asr = sherpa.OfflineRecognizer
@@ -60,24 +63,35 @@ def load_model(name: str, config: Config):
         from .cohere import Nano
 
         return Nano(root, threads, config.provider)
-    if name == "whisper-large-v3-turbo":
+    if family == "whisper":
+        prefix = "tiny.en" if name == "whisper-tiny.en" else "turbo"
         return asr.from_whisper(
-            encoder=str(root / "turbo-encoder.int8.onnx"),
-            decoder=str(root / "turbo-decoder.int8.onnx"),
-            tokens=str(root / "turbo-tokens.txt"),
+            encoder=str(root / f"{prefix}-encoder.int8.onnx"),
+            decoder=str(root / f"{prefix}-decoder.int8.onnx"),
+            tokens=str(root / f"{prefix}-tokens.txt"),
             language="en",
             num_threads=threads,
             provider=config.provider,
         )
-    if name == "whisper-tiny.en":
-        return asr.from_whisper(
-            encoder=str(root / "tiny.en-encoder.int8.onnx"),
-            decoder=str(root / "tiny.en-decoder.int8.onnx"),
-            tokens=str(root / "tiny.en-tokens.txt"),
+    if family == "canary-flash":
+        return asr.from_nemo_canary(
+            encoder=str(root / "encoder.int8.onnx"),
+            decoder=str(root / "decoder.int8.onnx"),
+            src_lang=language,
+            tgt_lang=language,
+            tokens=tokens,
             num_threads=threads,
             provider=config.provider,
         )
-    if name == "moonshine-tiny":
+    if family in ("fastconformer", "omnilingual-300m"):
+        factory = asr.from_nemo_ctc if family == "fastconformer" else asr.from_omnilingual_asr_ctc
+        return factory(
+            model=str(root / "model.int8.onnx"),
+            tokens=tokens,
+            num_threads=threads,
+            provider=config.provider,
+        )
+    if family == "moonshine":
         return asr.from_moonshine_v2(
             encoder=str(root / "encoder_model.ort"),
             decoder=str(root / "decoder_model_merged.ort"),
@@ -93,13 +107,13 @@ def load_model(name: str, config: Config):
             num_threads=threads,
             provider=config.provider,
         )
-    if name == "parakeet-v3":
+    if family in ("parakeet", "zipformer-tiny"):
         return asr.from_transducer(
             encoder=str(root / "encoder.int8.onnx"),
             decoder=str(root / "decoder.int8.onnx"),
             joiner=str(root / "joiner.int8.onnx"),
             tokens=tokens,
-            model_type="nemo_transducer",
+            model_type="nemo_transducer" if family == "parakeet" else "transducer",
             num_threads=threads,
             provider=config.provider,
         )
@@ -115,24 +129,42 @@ def load_model(name: str, config: Config):
         )
 
     data = str(root / "espeak-ng-data")
-    if name == "piper":
+    if family == "piper":
         model = {
             "vits": sherpa.OfflineTtsVitsModelConfig(
-                model=str(root / "en_US-lessac-medium.onnx"), tokens=tokens, data_dir=data
+                model=str(root / bundle.model_file), tokens=tokens, data_dir=data
             )
         }
-    elif name in ("kokoro", "kitten"):
-        cls, filename = (
-            (sherpa.OfflineTtsKokoroModelConfig, "model.onnx")
-            if name == "kokoro"
-            else (sherpa.OfflineTtsKittenModelConfig, "model.int8.onnx")
+    elif family in ("kokoro", "kitten"):
+        cls = (
+            sherpa.OfflineTtsKokoroModelConfig
+            if family == "kokoro"
+            else sherpa.OfflineTtsKittenModelConfig
         )
+        options = {}
+        if name == "kokoro-multi":
+            options["lexicon"] = ",".join(
+                str(root / f"lexicon-{lang}.txt") for lang in ("us-en", "zh")
+            )
         model = {
-            name: cls(
-                model=str(root / filename),
+            family: cls(
+                model=str(root / bundle.model_file),
                 tokens=tokens,
                 data_dir=data,
                 voices=str(root / "voices.bin"),
+                **options,
+            )
+        }
+    elif family == "pocket-tts-int8":
+        model = {
+            "pocket": sherpa.OfflineTtsPocketModelConfig(
+                lm_flow=str(root / "lm_flow.int8.onnx"),
+                lm_main=str(root / "lm_main.int8.onnx"),
+                encoder=str(root / "encoder.onnx"),
+                decoder=str(root / "decoder.int8.onnx"),
+                text_conditioner=str(root / "text_conditioner.onnx"),
+                vocab_json=str(root / "vocab.json"),
+                token_scores_json=str(root / "token_scores.json"),
             )
         }
     elif name == "supertonic-3":
@@ -157,16 +189,47 @@ def load_model(name: str, config: Config):
     return sherpa.OfflineTts(settings)
 
 
+def pocket_voices(config: Config):
+    root = config.model_dir / CATALOG["pocket-tts-int8"].directory / "test_wavs"
+    return {"bria": root / "bria.wav", "loona": root / "loona.wav", **config.pocket_voices}
+
+
+def pocket_settings(config: Config, voice: str, speed: float):
+    if speed != 1:
+        raise VoiceError("Pocket TTS requires speed=1")
+    voices = pocket_voices(config)
+    path = voices.get("bria" if voice in ("0", "default") else voice)
+    if path is None:
+        raise VoiceError("Unknown Pocket TTS voice")
+    try:
+        with wave.open(str(path), "rb") as wav:
+            if (wav.getnchannels(), wav.getsampwidth(), wav.getframerate()) != (1, 2, 24000):
+                raise VoiceError("Pocket voices require 24 kHz mono PCM16 WAV", 503)
+            audio = samples(wav.readframes(240000))
+    except (OSError, EOFError, wave.Error) as exc:
+        raise VoiceError("Cannot read configured Pocket voice", 503) from exc
+    if len(audio) < 24000:
+        raise VoiceError("Pocket voices require at least one second of audio", 503)
+    settings = sherpa.GenerationConfig()
+    settings.reference_audio = audio
+    settings.reference_sample_rate = 24000
+    return settings
+
+
 class Native:
     def __init__(self, name: str, config: Config):
         self.name = name
         self.config = config
         self.model = None
         self.lock = threading.Lock()
+        self.loaded_language = None
 
-    def load(self):
-        if self.model is None:
-            self.model = load_model(self.name, self.config)
+    def load(self, language=None):
+        # Canary selects source and target languages at construction time.
+        selected = (language or "en") if self.name == "canary-flash" else None
+        if self.model is None or self.loaded_language != selected:
+            self.model = load_model(self.name, self.config, selected or "en")
+            self.loaded_language = selected
         return self.model
 
     def transcribe(self, pcm: bytes, language: str | None, prompt: str | None) -> str:
@@ -182,15 +245,18 @@ class Native:
                     audio, language=language, initial_prompt=prompt
                 )
                 return "".join(s.text for s in segments).strip()
-            if prompt or (
+            hints = CATALOG[self.name].language_hints
+            if prompt:
+                raise VoiceError("This preset does not support prompts")
+            if (
                 language
                 and self.name not in ("cohere-transcribe-2-nano", "whisper-large-v3-turbo")
-                and not (self.name in ("whisper-tiny.en", "moonshine-tiny") and language == "en")
+                and language not in hints
             ):
-                raise VoiceError("This preset uses fixed or automatic language and no prompt")
+                raise VoiceError("Unsupported language hint")
             if language and not re.fullmatch(r"[a-z]{2,3}|auto", language):
                 raise VoiceError("Invalid language code")
-            model = self.load()
+            model = self.load(language)
             results = []
             # Bound context and memory for short-form offline recognizers.
             for i in range(0, len(audio), 25 * INPUT_RATE):
@@ -201,11 +267,11 @@ class Native:
                     results.append(model.transcribe(chunk, language))
                     continue
                 stream = model.create_stream()
-                if language:
+                if language and self.name == "whisper-large-v3-turbo":
                     stream.set_option("language", language)
                 stream.accept_waveform(INPUT_RATE, chunk)
                 model.decode_stream(stream)
-                results.append(stream.result.text.strip())
+                results.append(stream.result.text.strip().removeprefix("▁"))
             return " ".join(results).strip()
 
     def speak(self, text: str, voice: str, speed: float) -> tuple[bytes, int]:
@@ -238,11 +304,14 @@ class Native:
                 if not parts:
                     raise VoiceError("No speech generated for this input")
                 return (np.clip(np.concatenate(parts), -1, 1) * 32767).astype("<i2").tobytes(), rate
-            if voice == "default":
-                voice = "0"
-            if not voice.isdecimal() or int(voice) >= max(1, model.num_speakers):
-                raise VoiceError(f"Use a speaker ID from 0 to {max(0, model.num_speakers - 1)}")
-            result = model.generate(text, sid=int(voice), speed=speed)
+            if self.name == "pocket-tts-int8":
+                result = model.generate(text, pocket_settings(self.config, voice, speed))
+            else:
+                if voice == "default":
+                    voice = "0"
+                if not voice.isdecimal() or int(voice) >= max(1, model.num_speakers):
+                    raise VoiceError(f"Use a speaker ID from 0 to {max(0, model.num_speakers - 1)}")
+                result = model.generate(text, sid=int(voice), speed=speed)
             if not len(result.samples):
                 raise VoiceError("No speech generated for this input")
             return (np.clip(result.samples, -1, 1) * 32767).astype(

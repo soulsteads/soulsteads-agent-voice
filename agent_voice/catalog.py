@@ -5,7 +5,7 @@ import json
 import shutil
 import tarfile
 import tempfile
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from urllib.request import urlopen
 
@@ -15,6 +15,9 @@ class Bundle:
     task: str
     directory: str
     sha256: str
+    family: str = ""
+    model_file: str = ""
+    language_hints: list[str] = field(default_factory=list)
 
     @property
     def url(self):

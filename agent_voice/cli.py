@@ -20,6 +20,7 @@ def main():
     livekit = commands.add_parser("livekit")
     for key in ("agent", "stt-model", "tts-model", "caller"):
         livekit.add_argument(f"--{key}", required=True)
+    livekit.add_argument("--language")
     livekit.add_argument("--voice", default="default")
     args = parser.parse_args()
     config = Config.read(args.config)
@@ -48,7 +49,11 @@ def main():
         if not os.getenv("LIVEKIT_URL") or not os.getenv("LIVEKIT_TOKEN"):
             parser.error("Set LIVEKIT_URL and LIVEKIT_TOKEN for the voice participant")
         turn = Turn(
-            agent=args.agent, stt_model=args.stt_model, tts_model=args.tts_model, voice=args.voice
+            agent=args.agent,
+            stt_model=args.stt_model,
+            tts_model=args.tts_model,
+            voice=args.voice,
+            language=args.language,
         )
         asyncio.run(
             join(

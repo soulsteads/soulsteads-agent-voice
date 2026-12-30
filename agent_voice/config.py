@@ -63,6 +63,7 @@ class Config(Settings):
     model_dir: Path = Path.home() / ".cache" / "agent-voice"
     provider: Literal["cpu", "cuda", "coreml"] = "cpu"
     neutts: bool = False
+    pocket_voices: dict[str, Path] = {}
     mlx: dict[str, Mlx] = {}
     threads: int = Field(2, ge=1)
     servers: dict[str, Server] = {}
