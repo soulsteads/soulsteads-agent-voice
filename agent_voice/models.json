@@ -1,13 +1,4 @@
 {
-  "whisper-tiny.en": {
-    "task": "stt",
-    "directory": "sherpa-onnx-whisper-tiny.en",
-    "sha256": "2bd6cf965c8bb3e068ef9fa2191387ee63a9dfa2a4e37582a8109641c20005dd",
-    "family": "whisper",
-    "language_hints": [
-      "en"
-    ]
-  },
   "moonshine-tiny": {
     "task": "stt",
     "directory": "sherpa-onnx-moonshine-tiny-en-quantized-2026-02-27",
@@ -15,70 +6,127 @@
     "family": "moonshine",
     "language_hints": [
       "en"
-    ]
-  },
-  "sensevoice": {
-    "task": "stt",
-    "directory": "sherpa-onnx-sense-voice-zh-en-ja-ko-yue-int8-2025-09-09",
-    "sha256": "7305f7905bfcf77fa0b39388a313f3da35c68d971661a65475b56fb2162c8e63",
-    "family": "sensevoice"
-  },
-  "parakeet-v3": {
-    "task": "stt",
-    "directory": "sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8",
-    "sha256": "45894326b0394a80b928be7f80dad937e94275acd0ebbd8de356c95f4d539f9d",
-    "family": "parakeet"
-  },
-  "qwen3-asr": {
-    "task": "stt",
-    "directory": "sherpa-onnx-qwen3-asr-0.6B-int8-2026-03-25",
-    "sha256": "393f8a14e2f5fb96746aaab342997a40641001fbd5bf9592a080a8329178ee96",
-    "family": "qwen3-asr"
+    ],
+    "title": "Moonshine Tiny",
+    "publisher": "Useful Sensors",
+    "languages": "English",
+    "archive_size": 29858559
   },
   "piper": {
     "task": "tts",
     "directory": "vits-piper-en_US-lessac-medium",
     "sha256": "9e3febfacf0abf4270172d2958bcec246032b7e88efc2720840cc80c93de334e",
     "family": "piper",
-    "model_file": "en_US-lessac-medium.onnx"
+    "model_file": "en_US-lessac-medium.onnx",
+    "title": "Piper Lessac",
+    "publisher": "Piper",
+    "languages": "English",
+    "archive_size": 67230653
+  },
+  "whisper-large-v3-turbo": {
+    "task": "stt",
+    "directory": "sherpa-onnx-whisper-turbo",
+    "sha256": "b11acbbcd660b44a8e0df33724feb5aaa709cf65668f2823d59f656312544f22",
+    "family": "whisper",
+    "title": "Whisper Large v3 Turbo",
+    "publisher": "OpenAI",
+    "languages": "Multilingual",
+    "archive_size": 563790207
   },
   "kokoro": {
     "task": "tts",
     "directory": "kokoro-en-v0_19",
     "sha256": "912804855a04745fa77a30be545b3f9a5d15c4d66db00b88cbcd4921df605ac7",
     "family": "kokoro",
-    "model_file": "model.onnx"
+    "model_file": "model.onnx",
+    "title": "Kokoro 82M",
+    "publisher": "Hexgrad",
+    "languages": "English",
+    "archive_size": 319625534
+  },
+  "parakeet-v3": {
+    "task": "stt",
+    "directory": "sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8",
+    "sha256": "45894326b0394a80b928be7f80dad937e94275acd0ebbd8de356c95f4d539f9d",
+    "family": "parakeet",
+    "title": "Parakeet v3",
+    "publisher": "NVIDIA",
+    "languages": "Multilingual",
+    "archive_size": 488140948
+  },
+  "pocket-tts-int8": {
+    "task": "tts",
+    "directory": "sherpa-onnx-pocket-tts-int8-2026-01-26",
+    "sha256": "f4da7c7bd465f7b91e89191487fe90504396a51d6f0bcf94d0787633e2657293",
+    "family": "pocket-tts-int8",
+    "title": "Pocket TTS",
+    "publisher": "Kyutai",
+    "languages": "English",
+    "archive_size": 98337865
+  },
+  "qwen3-asr": {
+    "task": "stt",
+    "directory": "sherpa-onnx-qwen3-asr-0.6B-int8-2026-03-25",
+    "sha256": "393f8a14e2f5fb96746aaab342997a40641001fbd5bf9592a080a8329178ee96",
+    "family": "qwen3-asr",
+    "title": "Qwen3 ASR",
+    "publisher": "Qwen",
+    "languages": "Multilingual",
+    "archive_size": 878702423
+  },
+  "cohere-transcribe-2-nano": {
+    "task": "stt",
+    "directory": "sherpa-onnx-cohere-transcribe-2.0-nano-int8",
+    "sha256": "9ebcb7a6e2717f685111d515e39e872bc54e9c2bd45c2b16a52e8b619b9cafb3",
+    "family": "cohere-transcribe-2-nano",
+    "title": "Transcribe 2 Nano",
+    "publisher": "Cohere",
+    "languages": "Multilingual",
+    "archive_size": 515904224
+  },
+  "supertonic-3": {
+    "task": "tts",
+    "directory": "sherpa-onnx-supertonic-3-tts-int8-2026-05-11",
+    "sha256": "82fa96f91c4ef8abaae3a14a3f4153facf88bed821d1f7331cec2700f432c427",
+    "family": "supertonic-3",
+    "title": "Supertonic 3",
+    "publisher": "Supertone",
+    "languages": "Multilingual",
+    "archive_size": 128774318
+  },
+  "sensevoice": {
+    "task": "stt",
+    "directory": "sherpa-onnx-sense-voice-zh-en-ja-ko-yue-int8-2025-09-09",
+    "sha256": "7305f7905bfcf77fa0b39388a313f3da35c68d971661a65475b56fb2162c8e63",
+    "family": "sensevoice",
+    "title": "SenseVoice",
+    "publisher": "FunAudioLLM",
+    "languages": "Multilingual",
+    "archive_size": 165783878
+  },
+  "whisper-tiny.en": {
+    "task": "stt",
+    "directory": "sherpa-onnx-whisper-tiny.en",
+    "sha256": "2bd6cf965c8bb3e068ef9fa2191387ee63a9dfa2a4e37582a8109641c20005dd",
+    "family": "whisper",
+    "language_hints": [
+      "en"
+    ],
+    "title": "Whisper Tiny",
+    "publisher": "OpenAI",
+    "languages": "English",
+    "archive_size": 118071777
   },
   "kitten": {
     "task": "tts",
     "directory": "kitten-nano-en-v0_8-int8",
     "sha256": "6fa5be852612ce761094ba74ee6123b4fc4acfefa79bf64dc63acae4a83af2fd",
     "family": "kitten",
-    "model_file": "model.int8.onnx"
-  },
-  "supertonic-3": {
-    "task": "tts",
-    "directory": "sherpa-onnx-supertonic-3-tts-int8-2026-05-11",
-    "sha256": "82fa96f91c4ef8abaae3a14a3f4153facf88bed821d1f7331cec2700f432c427",
-    "family": "supertonic-3"
-  },
-  "cohere-transcribe-2-nano": {
-    "task": "stt",
-    "directory": "sherpa-onnx-cohere-transcribe-2.0-nano-int8",
-    "sha256": "9ebcb7a6e2717f685111d515e39e872bc54e9c2bd45c2b16a52e8b619b9cafb3",
-    "family": "cohere-transcribe-2-nano"
-  },
-  "whisper-large-v3-turbo": {
-    "task": "stt",
-    "directory": "sherpa-onnx-whisper-turbo",
-    "sha256": "b11acbbcd660b44a8e0df33724feb5aaa709cf65668f2823d59f656312544f22",
-    "family": "whisper"
-  },
-  "pocket-tts-int8": {
-    "task": "tts",
-    "directory": "sherpa-onnx-pocket-tts-int8-2026-01-26",
-    "sha256": "f4da7c7bd465f7b91e89191487fe90504396a51d6f0bcf94d0787633e2657293",
-    "family": "pocket-tts-int8"
+    "model_file": "model.int8.onnx",
+    "title": "Kitten Nano",
+    "publisher": "KittenML",
+    "languages": "English",
+    "archive_size": 31220690
   },
   "zipformer-tiny": {
     "task": "stt",
@@ -87,7 +135,11 @@
     "family": "zipformer-tiny",
     "language_hints": [
       "en"
-    ]
+    ],
+    "title": "Zipformer Tiny",
+    "publisher": "Telegram",
+    "languages": "English",
+    "archive_size": 54934442
   },
   "moonshine-base-es": {
     "task": "stt",
@@ -96,28 +148,44 @@
     "family": "moonshine",
     "language_hints": [
       "es"
-    ]
+    ],
+    "title": "Moonshine Base ES",
+    "publisher": "Useful Sensors",
+    "languages": "Spanish",
+    "archive_size": 50846902
   },
   "piper-es": {
     "task": "tts",
     "directory": "vits-piper-es_ES-davefx-medium-int8",
     "sha256": "8bb8ac1cefb727caec9bd9c6c3185c673c8b42c53bd29bb25d5a7715dac37125",
     "family": "piper",
-    "model_file": "es_ES-davefx-medium.onnx"
+    "model_file": "es_ES-davefx-medium.onnx",
+    "title": "Piper DaveFX",
+    "publisher": "Piper",
+    "languages": "Spanish",
+    "archive_size": 21171632
   },
   "piper-de": {
     "task": "tts",
     "directory": "vits-piper-de_DE-thorsten-medium-int8",
     "sha256": "07e240b7b9c1fc9211d5a69512f8cbe11b3286c2ed79c15c076ac6ed427fdf13",
     "family": "piper",
-    "model_file": "de_DE-thorsten-medium.onnx"
+    "model_file": "de_DE-thorsten-medium.onnx",
+    "title": "Piper Thorsten",
+    "publisher": "Piper",
+    "languages": "German",
+    "archive_size": 20949833
   },
   "piper-fr": {
     "task": "tts",
     "directory": "vits-piper-fr_FR-siwis-medium-int8",
     "sha256": "3909cff9b3cfd4820c66aa13bf554315c82e34899c161f0b446ece372bc4b5ec",
     "family": "piper",
-    "model_file": "fr_FR-siwis-medium.onnx"
+    "model_file": "fr_FR-siwis-medium.onnx",
+    "title": "Piper Siwis",
+    "publisher": "Piper",
+    "languages": "French",
+    "archive_size": 20914888
   },
   "parakeet-110m": {
     "task": "stt",
@@ -126,13 +194,21 @@
     "family": "parakeet",
     "language_hints": [
       "en"
-    ]
+    ],
+    "title": "Parakeet 110M",
+    "publisher": "NVIDIA",
+    "languages": "English",
+    "archive_size": 108035095
   },
   "fastconformer": {
     "task": "stt",
     "directory": "sherpa-onnx-nemo-fast-conformer-ctc-be-de-en-es-fr-hr-it-pl-ru-uk-20k-int8",
     "sha256": "2116eebbfc923ee3332a244e8c933ccc1b7e6783070f7bf842d0b5fc64f6ae33",
-    "family": "fastconformer"
+    "family": "fastconformer",
+    "title": "FastConformer",
+    "publisher": "NVIDIA",
+    "languages": "Multilingual",
+    "archive_size": 102261698
   },
   "canary-flash": {
     "task": "stt",
@@ -144,21 +220,33 @@
       "es",
       "fr",
       "de"
-    ]
+    ],
+    "title": "Canary Flash",
+    "publisher": "NVIDIA",
+    "languages": "Multilingual",
+    "archive_size": 153692328
   },
   "kokoro-multi": {
     "task": "tts",
     "directory": "kokoro-int8-multi-lang-v1_1",
     "sha256": "6ea79a9e7384721688b715d0fd4075a057559ca98e82b17760ead993918c777c",
     "family": "kokoro",
-    "model_file": "model.int8.onnx"
+    "model_file": "model.int8.onnx",
+    "title": "Kokoro 1.1",
+    "publisher": "Hexgrad",
+    "languages": "Chinese, English",
+    "archive_size": 147082503
   },
   "kitten-mini": {
     "task": "tts",
     "directory": "kitten-mini-en-v0_8",
     "sha256": "518f9b130320f690d5b5476df77bde4215fca67773cda16710318e5081234b9d",
     "family": "kitten",
-    "model_file": "model.onnx"
+    "model_file": "model.onnx",
+    "title": "Kitten Mini",
+    "publisher": "KittenML",
+    "languages": "English",
+    "archive_size": 67547594
   },
   "moonshine-tiny-ja": {
     "task": "stt",
@@ -167,7 +255,11 @@
     "family": "moonshine",
     "language_hints": [
       "ja"
-    ]
+    ],
+    "title": "Moonshine Tiny JA",
+    "publisher": "Useful Sensors",
+    "languages": "Japanese",
+    "archive_size": 47889565
   },
   "moonshine-tiny-ko": {
     "task": "stt",
@@ -176,12 +268,20 @@
     "family": "moonshine",
     "language_hints": [
       "ko"
-    ]
+    ],
+    "title": "Moonshine Tiny KO",
+    "publisher": "Useful Sensors",
+    "languages": "Korean",
+    "archive_size": 49153415
   },
   "omnilingual-300m": {
     "task": "stt",
     "directory": "sherpa-onnx-omnilingual-asr-1600-languages-300M-ctc-v2-int8-2026-02-05",
     "sha256": "951b32409aade32bd525310bb39e9666773ba3fc611a39e817f620936d76c631",
-    "family": "omnilingual-300m"
+    "family": "omnilingual-300m",
+    "title": "Omnilingual 300M",
+    "publisher": "Meta",
+    "languages": "Multilingual",
+    "archive_size": 292313120
   }
 }

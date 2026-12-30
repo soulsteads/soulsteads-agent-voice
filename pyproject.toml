@@ -35,10 +35,13 @@ test = ["pytest>=8", "ruff>=0.11", "openai>=1.60"]
 agent-voice = "agent_voice.cli:main"
 
 [tool.setuptools]
-packages = ["agent_voice"]
+packages = ["agent_voice", "agent_voice.web"]
 
 [tool.ruff]
 line-length = 100
 
 [tool.setuptools.package-data]
-agent_voice = ["models.json"]
+agent_voice = ["models.json", "web/*"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

@@ -1,0 +1,3 @@
+[submodule "vendor/soulsteads-platform"]
+	path = vendor/soulsteads-platform
+	url = https://github.com/soulsteads/soulsteads-platform.git

@@ -1,0 +1,114 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <link rel="icon" href="/assets/icon.svg">
+  <title>Model library · Agent Voice</title>
+  <link rel="stylesheet" href="/assets/theme.css">
+  <link rel="stylesheet" href="/assets/components.css">
+  <link rel="stylesheet" href="/assets/app.css">
+  <script defer src="/assets/app.js"></script>
+</head>
+<body class="ss-ui">
+  <a href="#main" class="ss-skip-link">Skip navigation</a>
+  <div class="ss-shell">
+    <aside class="ss-rail">
+      <a href="#models" class="ss-brand">
+        <span class="ss-brand-mark" data-icon="wave"></span>
+        <span><small class="ss-brand-caption">Soulsteads</small>Agent Voice</span>
+      </a>
+      <div class="ss-rail-label">Workspace</div>
+      <nav class="ss-nav" aria-label="Workspace">
+        <a href="#models" aria-current="page"><span data-icon="box"></span>Models</a>
+        <a href="#playground"><span data-icon="levels"></span>Playground</a>
+        <a href="#downloads"><span data-icon="download"></span>Downloads <b id="count" hidden></b></a>
+      </nav>
+      <div class="ss-rail-note">
+        <div id="storage">
+          <strong><span data-icon="disk"></span>Local storage</strong>
+          <progress aria-label="Disk usage" id="disk"></progress>
+          <span id="free"></span>
+        </div>
+        <a href="/docs" target="_blank" rel="noopener"><span data-icon="book"></span>API docs<span data-icon="external"></span></a>
+      </div>
+    </aside>
+    <div class="ss-workspace">
+      <header class="ss-topbar">
+        <div class="ss-breadcrumb">Agent Voice <span data-icon="right"></span><strong id="page">Models</strong></div>
+        <div class="tools">
+          <span id="connection">Connecting</span>
+          <button type="button" id="theme" aria-label="Toggle dark mode" data-icon="moon"></button>
+        </div>
+      </header>
+      <main id="main" class="ss-main">
+        <div class="heading">
+          <div>
+            <h1 id="title">Model library</h1>
+            <p id="subtitle">Download speech models and choose your active pair.</p>
+          </div>
+          <a class="ss-button" id="jump" href="#playground"><span data-icon="play"></span>Open playground</a>
+        </div>
+        <div id="pair" class="pair"></div>
+        <section id="models" aria-label="Model catalog">
+          <div class="filters">
+            <div role="group" aria-label="Model type" id="types">
+              <button data-task="all" aria-pressed="true">All models</button>
+              <button data-task="stt" aria-pressed="false">Speech to text</button>
+              <button data-task="tts" aria-pressed="false">Text to speech</button>
+            </div>
+            <div class="search-tools">
+              <label class="control"><span data-icon="search"></span>
+                <input type="search" id="search" placeholder="Search models…" aria-label="Search models">
+              </label>
+              <label class="control"><span data-icon="filter"></span>
+                <select id="filter" aria-label="Filter by status">
+                  <option value="all">All statuses</option>
+                  <option value="installed">Installed</option>
+                  <option value="available">Available</option>
+                  <option value="active">Active</option>
+                </select><span data-icon="down"></span>
+              </label>
+            </div>
+          </div>
+          <div class="ss-card catalog">
+            <table aria-label="Speech models">
+              <thead><tr><th>Model</th><th>Type</th><th>Language</th><th>Download size</th><th>Action</th></tr></thead>
+              <tbody id="list"></tbody>
+            </table>
+            <div id="empty" class="empty">Loading models…</div>
+          </div>
+        </section>
+        <section id="downloads" hidden aria-label="Downloads"></section>
+        <section id="playground" hidden aria-label="Playground">
+          <form class="ss-card" id="recognize">
+            <h2>Transcribe audio</h2>
+            <label>Audio file <input type="file" name="file" accept="audio/*" required></label>
+            <label>Language hint <input name="language" placeholder="Optional language code, e.g. en" maxlength="32" list="hints"></label>
+            <datalist id="hints"></datalist>
+            <button class="ss-button" data-variant="primary">Transcribe</button>
+            <output></output>
+          </form>
+          <form class="ss-card" id="synthesize">
+            <h2>Generate speech</h2>
+            <label>Text <textarea name="input" required maxlength="4096" rows="4">The sky is blue and the sun is shining today.</textarea></label>
+            <label>Voice <input name="voice" list="voices" placeholder="Default"></label>
+            <datalist id="voices"></datalist>
+            <button class="ss-button" data-variant="primary">Generate speech</button>
+            <output></output>
+            <audio controls hidden></audio>
+          </form>
+        </section>
+        <dialog id="details" class="ss-dialog" aria-labelledby="detail-title">
+          <div class="ss-dialog-header">
+            <h2 id="detail-title">Model details</h2>
+            <button class="ss-button" id="close">Close</button>
+          </div>
+          <div class="ss-dialog-body"></div>
+        </dialog>
+        <div id="notice" role="status" hidden></div>
+      </main>
+    </div>
+  </div>
+</body>
+</html>
