@@ -167,3 +167,8 @@ cargo clippy --locked --manifest-path rust/Cargo.toml --all-targets -- -D warnin
 ```
 
 Automated tests do not fetch model weights. They exercise the codec boundaries, installer integrity, local ACP subprocess, A2A and server request shapes, real VAD, interruption, and the optional LiveKit playback queue. Use the comparison script for inference with real weights.
+
+## License
+
+Soulsteads Agent Voice is licensed under the [Apache License, Version 2.0](LICENSE).
+See [NOTICE](NOTICE) for attribution. Downloaded model weights and third-party dependencies retain their respective licenses.
