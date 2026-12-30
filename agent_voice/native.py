@@ -224,6 +224,15 @@ class Native:
         self.lock = threading.Lock()
         self.loaded_language = None
 
+    def unload(self):
+        if not self.lock.acquire(blocking=False):
+            raise VoiceError("Model is in use. Try again when inference finishes.", 409)
+        try:
+            self.model = None
+            self.loaded_language = None
+        finally:
+            self.lock.release()
+
     def load(self, language=None):
         # Canary selects source and target languages at construction time.
         selected = (language or "en") if self.name == "canary-flash" else None

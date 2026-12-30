@@ -31,13 +31,15 @@ Open **[http://127.0.0.1:8765](http://127.0.0.1:8765)** on the server machine. T
 2. Choose **Use model** or switch the active pair at the top. Selecting a model name shows its API ID, runtime support and archive checksum. **Unload from memory** releases an idle model in the Python process. Files stay installed and reload on the next request.
 3. In **Playground**, generate and play speech or upload an audio file for transcription. The playground calls the same two audio routes as other clients.
 
-The library offers 15 ASR and 10 TTS downloads. Additional configured adapters appear alongside them. Review server destinations before selecting one, since it will receive your audio or text. The library does not test adapter readiness or install external GPU runtimes.
+Run `agent-voice catalog` to list the current transcription and speech presets and see which are installed. Additional configured adapters appear alongside them. Review server destinations before selecting one, since it will receive your audio or text. The library does not test adapter readiness or install external GPU runtimes.
 
 ### How switching works
 
 Selections are saved atomically in `defaults.json` under `model_dir` (normally `~/.cache/agent-voice`). Without a saved selection, each service uses the first installed compatible preset in catalog order for that task. Configured servers require explicit selection. Omit `model` on the audio routes to use the default. Explicit model IDs always take priority.
 
-Run one Python gateway per model directory. Downloads from its UI appear immediately in Python and in Rust using the same directory. Rust checks selections on each request and returns an error if a saved selection requires Python. The Python agent endpoints also accept omitted `stt_model` and `tts_model`. WebSocket and LiveKit sessions keep the pair chosen at connection time. Omit `--stt-model` and `--tts-model` to use the saved pair when starting LiveKit.
+Run one Python gateway per model directory. The gateway registers downloads from its own library immediately. Restart it after a CLI install. Rust checks the shared directory on each request for supported presets and reads the saved selection when the request omits `model`. If the saved selection requires Python, pass an explicit Rust-compatible model ID.
+
+The Python agent endpoints also accept omitted `stt_model` and `tts_model`. WebSocket and LiveKit sessions keep the pair chosen at connection time. Omit `--stt-model` and `--tts-model` to use the saved pair when starting LiveKit.
 
 ## First round trip from the CLI
 
@@ -68,7 +70,7 @@ The OpenAI SDK can use `base_url="http://127.0.0.1:8765/v1"` and a placeholder A
 
 ## Local models
 
-Install any combination by ID with `agent-voice install`, then restart the Python gateway to discover CLI downloads. Both read [the same catalog](agent_voice/models.json). Models load on first use, serialize calls per model and remain resident in each process. Size memory for all models actually used. Check the model publisher's terms before deployment or redistribution.
+Install one or more IDs with `agent-voice install`. Both services read [the same catalog](agent_voice/models.json). Models load on first use and serialize calls per model. Unloading a model in the library frees the Python copy. Rust keeps its own copy until the process exits. Size memory for all models actually used. Check the model publisher's terms before deployment or redistribution.
 
 | Model ID | Implementation and selection |
 | --- | --- |

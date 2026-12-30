@@ -16,11 +16,14 @@ from .native import Native
 class Engine:
     def __init__(self, config: Config):
         self.config = config
-        self.models = {
-            name: bundle.task
-            for name, bundle in CATALOG.items()
-            if (config.model_dir / bundle.directory).is_dir()
-        }
+        # Only installed presets may become defaults without explicit selection.
+        self.models = {}
+        self.defaults = {}
+        for name, bundle in CATALOG.items():
+            if (config.model_dir / bundle.directory).is_dir():
+                self.models[name] = bundle.task
+                self.defaults.setdefault(bundle.task, name)
+
         if config.neutts:
             self.models["neutts-mini-1"] = "tts"
         for source in (config.whisper, config.mlx, config.qwen_tts, config.servers):
@@ -33,24 +36,26 @@ class Engine:
         self.local = {k: Native(k, config) for k in self.models if k not in config.servers}
 
         self.preferences = config.model_dir / "defaults.json"
-        self.defaults = {}
+        self._restore_defaults()
+
+    def _restore_defaults(self):
         try:
             saved = json.loads(self.preferences.read_text())
         except FileNotFoundError:
-            saved = {}
+            return
         except (OSError, ValueError):
             logging.getLogger(__name__).warning("Could not read model defaults")
-            saved = {}
+            return
+        if not isinstance(saved, dict):
+            return
         for task in ("stt", "tts"):
-            key = saved.get(task) if isinstance(saved, dict) else None
-            if isinstance(key, str) and self.models.get(key) == task:
-                self.defaults[task] = key
-            else:
-                # Never implicitly forward an omitted model to a configured server.
-                for name in CATALOG:
-                    if self.models.get(name) == task:
-                        self.defaults[task] = name
-                        break
+            name = saved.get(task)
+            if isinstance(name, str) and self.models.get(name) == task:
+                self.defaults[task] = name
+
+    def is_loaded(self, name: str) -> bool:
+        preset = self.local.get(name)
+        return preset is not None and preset.model is not None
 
     def activate(self, name: str):
         if name not in self.models:

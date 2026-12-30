@@ -89,7 +89,7 @@ def mount_library(app: FastAPI, engine: Engine):
                     "size": bundle.archive_size,
                     "installed": key in engine.models,
                     "hints": bundle.language_hints,
-                    "loaded": key in engine.local and engine.local[key].model is not None,
+                    "loaded": engine.is_loaded(key),
                     "rust": key != "cohere-transcribe-2-nano",
                     "sha256": bundle.sha256,
                     "voices": sorted(pocket_voices(engine.config))
@@ -107,7 +107,7 @@ def mount_library(app: FastAPI, engine: Engine):
                         "task": task,
                         "installed": True,
                         "configured": True,
-                        "loaded": key in engine.local and engine.local[key].model is not None,
+                        "loaded": engine.is_loaded(key),
                     }
                 )
         disk = shutil.disk_usage(next(p for p in (root, *root.parents) if p.exists()))
@@ -164,13 +164,7 @@ def mount_library(app: FastAPI, engine: Engine):
         preset = engine.local.get(body.model)
         if preset is None:
             raise VoiceError("Unknown local model", 404)
-        if not preset.lock.acquire(blocking=False):
-            raise VoiceError("Model is in use. Try again when inference finishes.", 409)
-        try:
-            preset.model = None
-            preset.loaded_language = None
-        finally:
-            preset.lock.release()
+        preset.unload()
         return {"loaded": False}
 
     app.include_router(routes)

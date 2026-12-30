@@ -10,6 +10,7 @@ from fastapi.testclient import TestClient
 from agent_voice.agents import Conversation
 from agent_voice.api import create_app
 from agent_voice.audio import FORMATS, decode, encode
+from agent_voice.catalog import CATALOG
 from agent_voice.config import A2A, Config
 from agent_voice.vad import Detector
 
@@ -21,8 +22,8 @@ def signal():
 
 @pytest.fixture
 def service(tmp_path):
-    for name in ("sherpa-onnx-whisper-tiny.en", "vits-piper-en_US-lessac-medium"):
-        (tmp_path / name).mkdir()
+    for name in ("whisper-tiny.en", "piper"):
+        (tmp_path / CATALOG[name].directory).mkdir()
     echo = Path(__file__).with_name("echo_agent.py")
     config = Config(
         model_dir=tmp_path,

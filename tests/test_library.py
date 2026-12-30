@@ -132,19 +132,30 @@ def test_adapters_require_explicit_selection(tmp_path):
     assert create_app(config).state.engine.defaults == {"tts": "remote"}
 
 
-def test_unload_does_not_interrupt_inference(tmp_path):
-    (tmp_path / CATALOG["piper"].directory).mkdir()
+def test_stale_defaults_fall_back_to_installed_presets(tmp_path):
+    for key in ("piper-es", "piper", "moonshine-tiny"):
+        (tmp_path / CATALOG[key].directory).mkdir()
+    (tmp_path / "defaults.json").write_text('{"stt":"piper","tts":"missing"}')
     app = create_app(Config(model_dir=tmp_path))
-    preset = app.state.engine.local["piper"]
+    assert app.state.engine.defaults == {"stt": "moonshine-tiny", "tts": "piper"}
+
+
+def test_unload_does_not_interrupt_inference(tmp_path):
+    (tmp_path / CATALOG["canary-flash"].directory).mkdir()
+    app = create_app(Config(model_dir=tmp_path))
+    preset = app.state.engine.local["canary-flash"]
     preset.model = object()
+    preset.loaded_language = "en"
     with local(app) as client:
-        body = {"model": "piper"}
+        body = {"model": "canary-flash"}
         with preset.lock:
             assert client.post("/api/unload", headers=HEADERS, json=body).status_code == 409
-            assert preset.model is not None
+            assert app.state.engine.is_loaded("canary-flash")
+            assert preset.loaded_language == "en"
         assert client.post("/api/unload", headers=HEADERS, json=body).is_success
-        assert preset.model is None
-        assert client.get("/api/library").json()["defaults"] == {"tts": "piper"}
+        assert not app.state.engine.is_loaded("canary-flash")
+        assert preset.loaded_language is None
+        assert client.get("/api/library").json()["defaults"] == {"stt": "canary-flash"}
 
 
 def test_realtime_snapshots_defaults_per_connection(tmp_path):
