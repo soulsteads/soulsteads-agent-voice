@@ -4615,6 +4615,7 @@ dependencies = [
  "hound",
  "indexmap",
  "livekit",
+ "memmap2",
  "neutts-mini-1",
  "opus-pure",
  "ort",

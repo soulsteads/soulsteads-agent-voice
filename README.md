@@ -283,9 +283,9 @@ Register trusted files at startup using [examples/gguf.toml](examples/gguf.toml)
 
 | Checkpoint layout | Companion files | Device behavior |
 | --- | --- | --- |
-| NVIDIA Nemotron 3.5 ASR Streaming 0.6B Q8_0 | Self-contained GGUF with embedded RNN-T vocabulary and prompts | FP32 matrix projections on the selected device. Audio features, streaming state and decoding stay on CPU. |
-| Gradium Phonon 31M English Q8_0 or Q4_K | `config.json`, `tokenizer.json`, `default-voice.safetensors` | CPU uses quantized linears. CUDA can run Q8_0 directly. Vulkan and the CUDA Q4_K path expand weights at load time. |
-| Kyutai Pocket TTS English, six-layer flow LM | `tokenizer.json`, `alba.safetensors`, `marius.safetensors` | The model and voice caches use FP32 on the selected device. |
+| NVIDIA Nemotron 3.5 ASR Streaming 0.6B Q8_0 | Self-contained GGUF with embedded RNN-T vocabulary and prompts | Q8_0 matrix projections on supported devices. Audio features, streaming state and decoding stay on CPU. |
+| Gradium Phonon 31M English Q8_0 or Q4_K | `config.json`, `tokenizer.json`, `default-voice.safetensors` | CPU uses quantized linears. CUDA can run Q8_0 directly. Metal, Vulkan and the CUDA Q4_K path expand weights at load time. |
+| Kyutai Pocket TTS English, six-layer flow LM | `tokenizer.json`, `alba.safetensors`, `marius.safetensors` | Q8_0 flow transformer projections on supported devices. Voice caches use FP32. |
 
 GGUF describes the container. The engine still needs matching tensor names, shapes, tokenization and model architecture. Startup rejects unknown layouts, incomplete tensor data and missing companion files. Use verified files from a trusted source. Local registrations bypass the catalog downloader and its checksum verification.
 
@@ -297,9 +297,34 @@ cargo run --release --locked --example pocket_gguf -- "$HOME/.cache/agent-voice/
 
 Register the resulting path under `[gguf.pocket-local]` in your TOML. Use `soulsteads-voice --config voice.toml catalog` to check registration. The built-in `pocket-tts` ID continues to use its original Safetensors weights.
 
+#### Packed weights and checkpoint loading
+
+By default, Nemotron and Pocket TTS keep eligible Q8_0 linear layers packed on CPU, CUDA, Metal and WebGPU. The native Vulkan backend uses FP32. WebGPU can use a Vulkan driver on Linux. CUDA and Metal kernels may use temporary dense weights for large batches. Nemotron still computes features, maintains the streaming state and searches the RNN-T vocabulary on CPU. The Pocket codec and voice caches remain in floating point. Safetensors presets are unchanged.
+
+Use `packed_q8 = false` at the top of the TOML or within a Nemotron or Pocket `[gguf.name]` section to expand those matrices to FP32. A per-model setting overrides the global default. Packed weights reduce memory use. Dense weights can be faster on CPUs without optimized integer kernels. Compare warm requests on your device before choosing a configuration. Differences in arithmetic can change the transcript or generated audio.
+
+```toml
+audio_device = "auto"
+packed_q8 = true
+
+[gguf.meeting]
+path = "/models/nemotron/nemotron-3.5-asr-streaming-0.6b.q8_0.gguf"
+
+[gguf.narrator]
+path = "/models/pocket/pocket-tts.q8.gguf"
+device = "cpu"
+packed_q8 = false
+```
+
+Enable the optional `gguf-mmap` Cargo feature to map Nemotron and Pocket GGUF files during loading. The loader takes a shared file lock and reads through a private, read-only mapping. It uses buffered reads if mapping fails. A lock conflict fails the load. The mapping is released once the backend has loaded its own weights. The default build uses buffered reads.
+
+**Use mapping only with immutable checkpoints.** File locks are advisory. Replace a file by renaming a completed new file into place. Never truncate or modify a mapped file in place. Unload the model to pick up a replacement.
+
+Run `soulsteads-voice --config voice.toml hardware --probe` to see installed GGUF models, selected devices and the sizes of Q8_0 projection data on disk and in FP32. These figures exclude other tensors, caches, device-specific packing overhead and workspaces. The Models detail view, `/api/library` and `/v1/models` report the packed Q8 policy for eligible GGUF models.
+
 ### Native acceleration on Linux and macOS
 
-Both systems use CPU by default. Choose a build and set the top-level TOML options before any model sections. The `audio_device` and `candle_device` settings are independent.
+Both systems use CPU by default. Set `audio_device = "auto"` to probe compiled audio backends at startup. Voice tries CUDA, Metal, WebGPU and Vulkan in order, skips known software renderers and uses CPU if no probe succeeds. Phonon skips WebGPU. Explicit devices bypass automatic selection. A probe cannot guarantee a model will fit in memory, and load failures are surfaced to the caller. Choose a build and set the top-level TOML options before any model sections. The `audio_device` and `candle_device` settings are independent.
 
 | Models | Setting | Linux | macOS on Apple Silicon |
 | --- | --- | --- | --- |
@@ -324,9 +349,9 @@ target/release/soulsteads-voice hardware --probe
 target/release/soulsteads-voice --config examples/metal.toml serve
 ```
 
-Run `soulsteads-voice hardware` for a JSON list of compiled backends. Adding `--probe` initializes each compiled backend, checks a matrix multiplication and reports the result under `probe.ok`. Check the adapter name for software drivers such as llvmpipe. Probing requires no model downloads. It checks basic compute and readback only. Run a speech round trip to check model memory requirements and kernels.
+Run `soulsteads-voice hardware` for a JSON list of compiled backends. Adding `--probe` initializes each compiled backend and checks matrix multiplication. Audio backends with packed Q8_0 also execute a tiny in-memory GGUF at three batch sizes. See `probe.ok` for the result. Check the adapter name for software drivers such as llvmpipe. Probing requires no model downloads. Run a speech round trip to check model memory requirements and kernels.
 
-A `device` inside a `[gguf.name]` section overrides `audio_device`. When the global setting is `webgpu`, Phonon stays on CPU. An explicit WebGPU override for a Phonon checkpoint is rejected. Set `XN_WEBGPU_DEVICE` to select a raw adapter index. The model library and `GET /v1/models` show the effective backend. Drivers initialize on model load or explicit probe.
+A `device` inside a `[gguf.name]` section overrides `audio_device`. When the global setting is `webgpu`, Phonon stays on CPU. An explicit WebGPU override for a Phonon checkpoint is rejected. Set `XN_WEBGPU_DEVICE` to select a raw adapter index. The model library and `GET /v1/models` show the effective backend. Drivers initialize on model load, automatic selection or explicit probe.
 
 Whisper uses Mercury on CPU and Candle’s greedy text decoder on CUDA and Metal. These decoders can produce different transcripts. Piper and Qwen3-ASR remain on CPU. Sherpa uses `provider`.
 
@@ -347,7 +372,7 @@ audio_device = "vulkan"
 | `cargo build --locked --release --features candle-cuda,candle-tts` | Same toolkit, plus a BF16-capable GPU for speech synthesis. |
 | `cargo build --locked --release --features audio-cuda,vulkan` | Both toolchains. Select the device through TOML. |
 
-Add `https` to the feature list for in-app downloads. Vulkan uses the first preferred compute device and may select a software driver. Set `XN_VULKAN_DEVICE` to choose a different device index. CUDA uses device zero after `CUDA_VISIBLE_DEVICES` filtering. Accelerator memory usage can exceed the GGUF file size. Nemotron's FP32 weights alone require several GB. Measure latency on the deployment machine, especially for small batches that transfer intermediate results between host and device.
+Add `https` to the feature list for in-app downloads. Vulkan uses the first preferred compute device and may select a software driver. Set `XN_VULKAN_DEVICE` to choose a different device index. CUDA uses device zero after `CUDA_VISIBLE_DEVICES` filtering. Accelerator memory usage can exceed the GGUF file size. Expanding Nemotron to FP32 requires several GB. Measure latency on the deployment machine, especially for small batches that transfer intermediate results between host and device.
 
 ### ONNX GPU providers and additional voices
 

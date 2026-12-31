@@ -5,6 +5,7 @@ use serde::{Deserialize, Serialize};
 #[derive(Clone, Copy, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
 pub enum AudioDevice {
+    Auto,
     #[default]
     Cpu,
     Cuda,
@@ -49,6 +50,7 @@ impl AudioDevice {
     pub fn open(self) -> Result<Hardware> {
         self.validate()?;
         match self {
+            Self::Auto => anyhow::bail!("Resolve automatic device selection before loading"),
             Self::Cpu => Ok(Hardware::Cpu),
             #[cfg(feature = "audio-cuda")]
             Self::Cuda => Ok(Hardware::Cuda(xn::CudaDevice::new(0)?)),
@@ -85,6 +87,7 @@ pub enum Hardware {
 // Keep ASR projection weights resident. The RNN-T search, feature extraction
 // and streaming caches stay on the host and remain independent per caller.
 pub enum Matrix {
+    Packed(Box<Projection>),
     Cpu(candle_core::Tensor),
     #[cfg(feature = "audio-cuda")]
     Cuda(xn::Tensor<f32, xn::CudaDevice>),
@@ -146,6 +149,7 @@ fn project<B: xn::Backend>(weight: &xn::Tensor<f32, B>, x: &[f32]) -> Result<(Ve
 impl Matrix {
     pub fn apply(&self, x: &[f32]) -> Result<(Vec<f32>, usize)> {
         match self {
+            Self::Packed(run) => run(x),
             Self::Cpu(w) => {
                 let (cols, rows) = w.dims2()?;
                 ensure!(
@@ -163,6 +167,71 @@ impl Matrix {
             Self::Webgpu(w) => project(w, x),
             #[cfg(all(feature = "metal", target_os = "macos"))]
             Self::Metal(w) => project(w, x),
+        }
+    }
+}
+
+// Only the layer and its device outlive loading. Do not retain the file,
+// variable builder or host-side copies of GPU weights in the model cache.
+type Projection = dyn Fn(&[f32]) -> Result<(Vec<f32>, usize)> + Send + Sync;
+
+pub trait Checkpoint {
+    fn dense(&self, key: &str) -> Result<Vec<f32>>;
+    fn q8(&self, name: &str, rows: usize, cols: usize) -> Result<Matrix>;
+}
+
+struct Weights<Q: xn::BackendQ>(xn::nn::Path<Q::B>);
+
+impl<Q: xn::BackendQ<T = f32>> Checkpoint for Weights<Q> {
+    fn dense(&self, key: &str) -> Result<Vec<f32>> {
+        Ok(self
+            .0
+            .qtensor(key)?
+            .ok_or_else(|| anyhow::anyhow!("Missing {key}"))?
+            .dequantize()?)
+    }
+
+    fn q8(&self, name: &str, rows: usize, cols: usize) -> Result<Matrix> {
+        use xn::ModuleT;
+        ensure!(
+            rows > 0 && cols > 0 && cols.is_multiple_of(32),
+            "Invalid Q8_0 matrix"
+        );
+        let device = self.0.device().clone();
+        let linear = Q::linear_load(self.0.pp(name), cols, rows)?;
+        Ok(Matrix::Packed(Box::new(move |x| {
+            ensure!(
+                !x.is_empty() && x.len().is_multiple_of(cols),
+                "Invalid projection dimensions"
+            );
+            let input = xn::Tensor::from_vec(x.to_vec(), (x.len() / cols, cols), &device)?;
+            Ok((linear.forward(&input)?.to_vec()?, rows))
+        })))
+    }
+}
+
+impl Hardware {
+    pub fn checkpoint(
+        &self,
+        reader: impl xn::nn::var_builder::Reader + 'static,
+    ) -> Result<Box<dyn Checkpoint>> {
+        fn load<Q: xn::BackendQ<T = f32>>(
+            reader: impl xn::nn::var_builder::Reader + 'static,
+            device: Q::B,
+        ) -> Result<Box<dyn Checkpoint>> {
+            let root = xn::nn::VB::load_gguf(reader, device)?.root();
+            Ok(Box::new(Weights::<Q>(root)))
+        }
+        match self {
+            Self::Cpu => load::<xn::quantized::Q80F32>(reader, xn::CPU),
+            #[cfg(feature = "audio-cuda")]
+            Self::Cuda(d) => load::<xn::cuda_backend::q8::Q8<f32>>(reader, d.clone()),
+            #[cfg(feature = "webgpu")]
+            Self::Webgpu(d) => load::<xn::webgpu_backend::quantization::Q8F32>(reader, d.clone()),
+            #[cfg(all(feature = "metal", target_os = "macos"))]
+            Self::Metal(d) => load::<xn::metal_backend::q8::Q8<f32>>(reader, d.clone()),
+            #[cfg(feature = "vulkan")]
+            Self::Vulkan(d) => load::<xn::Unquantized<f32, xn::VulkanDevice>>(reader, d.clone()),
         }
     }
 }
@@ -221,6 +290,9 @@ mod tests {
             (2, 3),
             &candle_core::Device::Cpu,
         )?;
+        if device != AudioDevice::Vulkan {
+            crate::hardware::probe_q8(&hardware)?;
+        }
         let matrix = hardware.upload(w)?;
         assert_eq!(
             matrix.apply(&[1., 0., -1., 0., 2., 1.])?,

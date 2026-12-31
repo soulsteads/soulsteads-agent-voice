@@ -39,6 +39,7 @@ pub struct Entry {
     pub bundle: Bundle,
     pub checkpoint: Option<PathBuf>,
     pub device: crate::AudioDevice,
+    pub packed_q8: bool,
     pub model: Mutex<Option<(String, Model)>>,
 }
 
@@ -71,7 +72,11 @@ impl Entry {
     pub fn is_gguf(&self) -> bool {
         self.checkpoint.is_some() || self.bundle.files.iter().any(|f| f.name.ends_with(".gguf"))
     }
-    fn weights(&self, root: &Path) -> Result<PathBuf> {
+    pub fn q8_policy(&self) -> Option<bool> {
+        (self.is_gguf() && matches!(self.bundle.family.as_str(), "rust-pocket" | "rust-nemotron"))
+            .then_some(self.packed_q8)
+    }
+    pub fn weights(&self, root: &Path) -> Result<PathBuf> {
         if let Some(path) = &self.checkpoint {
             return Ok(path.clone());
         }
@@ -106,9 +111,10 @@ impl Entry {
             "rust-pocket" => Ok(Model::Pocket(crate::local_tts::pocket(
                 &self.weights(&root)?,
                 self.device,
+                self.packed_q8,
             )?)),
             "rust-nemotron" => Ok(Model::Nemotron(std::sync::Arc::new(
-                crate::nemotron::Engine::load(&self.weights(&root)?, self.device)?,
+                crate::nemotron::Engine::load(&self.weights(&root)?, self.device, self.packed_q8)?,
             ))),
             "rust-whisper" => Ok(Model::Whisper(crate::whisper::Engine::load(
                 &root,

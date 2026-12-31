@@ -1,5 +1,7 @@
-# Use "cpu" (default), "vulkan" or "cuda" for native audio.
+# Pick a compiled accelerator per audio model or fall back to CPU.
+# Set audio_device = "auto" to opt into device probes at startup.
 audio_device = "cpu"
+packed_q8 = true  # Nemotron and Pocket GGUF projections where supported
 
 # These are examples of local, operator-owned files. Keep only entries you use.
 [gguf.meeting-asr]
@@ -11,6 +13,7 @@ path = "/models/phonon/model.q4k.gguf"
 [gguf.pocket-local]
 path = "/models/pocket/pocket-tts.q8.gguf"
 device = "cpu"
+# packed_q8 = false  # Override the global setting for this model.
 
 [openai.models]
 local-tts = "small-voice"

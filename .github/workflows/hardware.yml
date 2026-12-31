@@ -15,9 +15,9 @@ jobs:
       matrix:
         include:
           - os: ubuntu-24.04
-            features: vulkan,webgpu
+            features: vulkan,webgpu,gguf-mmap
           - os: macos-latest
-            features: metal,candle-tts
+            features: metal,candle-tts,gguf-mmap
     runs-on: ${{ matrix.os }}
     env:
       CARGO_PROFILE_DEV_DEBUG: 0

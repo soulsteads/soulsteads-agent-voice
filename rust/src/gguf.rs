@@ -16,7 +16,60 @@ use std::{
 pub struct Spec {
     pub path: PathBuf,
     pub device: Option<AudioDevice>,
+    pub packed_q8: Option<bool>,
 }
+
+// The runtime owns its packed matrices after loading. The mapping and lock
+// live only as long as the reader, never across inference requests.
+pub enum Reader {
+    Buffered(BufReader<File>),
+    #[cfg(feature = "gguf-mmap")]
+    Mapped {
+        cursor: std::io::Cursor<memmap2::Mmap>,
+        _lock: File,
+    },
+}
+
+impl Reader {
+    pub fn open(path: &Path) -> Result<Self> {
+        let file = File::open(path)?;
+        #[cfg(feature = "gguf-mmap")]
+        {
+            // SAFETY: gguf-mmap requires trusted, immutable checkpoint files.
+            // Hold a shared lock through unmapping to exclude cooperating writers.
+            // Replace checkpoints by rename, never by modifying a mapped inode.
+            fs2::FileExt::try_lock_shared(&file).context("Cannot lock GGUF for mapping")?;
+            #[allow(unsafe_code)]
+            let map = unsafe { memmap2::MmapOptions::new().map_copy_read_only(&file) };
+            if let Ok(map) = map {
+                return Ok(Self::Mapped {
+                    cursor: std::io::Cursor::new(map),
+                    _lock: file,
+                });
+            }
+        }
+        Ok(Self::Buffered(BufReader::new(file)))
+    }
+}
+impl std::io::Read for Reader {
+    fn read(&mut self, dst: &mut [u8]) -> std::io::Result<usize> {
+        match self {
+            Self::Buffered(file) => file.read(dst),
+            #[cfg(feature = "gguf-mmap")]
+            Self::Mapped { cursor, .. } => cursor.read(dst),
+        }
+    }
+}
+impl std::io::Seek for Reader {
+    fn seek(&mut self, pos: std::io::SeekFrom) -> std::io::Result<u64> {
+        match self {
+            Self::Buffered(file) => file.seek(pos),
+            #[cfg(feature = "gguf-mmap")]
+            Self::Mapped { cursor, .. } => cursor.seek(pos),
+        }
+    }
+}
+impl xn::nn::var_builder::Reader for Reader {}
 
 pub struct Layout {
     pub family: &'static str,
@@ -30,9 +83,14 @@ impl Layout {
             path.extension().is_some_and(|s| s == "gguf"),
             "Expected a .gguf file"
         );
-        let f = File::open(path)?;
-        let bytes = f.metadata()?.len();
-        let contents = Content::read(&mut BufReader::new(f)).context("Invalid GGUF header")?;
+        let mut file = BufReader::new(File::open(path)?);
+        Ok(Self::read(&mut file)?.0)
+    }
+
+    pub fn read(file: &mut (impl std::io::Read + std::io::Seek)) -> Result<(Self, Content)> {
+        let bytes = file.seek(std::io::SeekFrom::End(0))?;
+        file.rewind()?;
+        let contents = Content::read(file).context("Invalid GGUF header")?;
         for info in contents.tensor_infos.values() {
             let elements = info
                 .shape
@@ -67,11 +125,12 @@ impl Layout {
                 [4096, 1024] => "rust-pocket",
                 _ => bail!("Unsupported flow LM dimensions"),
             };
-            return Ok(Self {
+            let layout = Self {
                 family,
                 dtype: layer.ggml_dtype,
                 bytes,
-            });
+            };
+            return Ok((layout, contents));
         }
         if let Some(layer) = t.get("encoder.layers.0.feed_forward1.linear1.weight")
             && t.contains_key("encoder.layers.23.feed_forward1.linear1.weight")
@@ -79,11 +138,12 @@ impl Layout {
             && contents.metadata.contains_key("asr.rnnt.prompt_dictionary")
             && contents.metadata.contains_key("asr.tokenizer.vocab")
         {
-            return Ok(Self {
+            let layout = Self {
                 family: "rust-nemotron",
                 dtype: layer.ggml_dtype,
                 bytes,
-            });
+            };
+            return Ok((layout, contents));
         }
         bail!(
             "Unsupported audio GGUF layout. Expected Nemotron 3.5 streaming 0.6B, Phonon 31M or Pocket TTS English"
@@ -100,6 +160,10 @@ pub fn register(config: &Config, catalog: &mut IndexMap<String, Bundle>) -> Resu
         );
         let layout =
             Layout::inspect(&spec.path).with_context(|| format!("Invalid GGUF model {name}"))?;
+        ensure!(
+            spec.packed_q8.is_none() || matches!(layout.family, "rust-nemotron" | "rust-pocket"),
+            "packed_q8 applies only to Nemotron and Pocket TTS"
+        );
         let files: &[&str] = match layout.family {
             "rust-phonon" => &["config.json", "tokenizer.json", "default-voice.safetensors"],
             "rust-pocket" => &["tokenizer.json", "alba.safetensors", "marius.safetensors"],
@@ -133,6 +197,30 @@ mod tests {
         Device, Tensor,
         quantized::{QTensor, gguf_file},
     };
+
+    #[test]
+    fn checkpoint_reader_preserves_random_access() -> Result<()> {
+        use std::io::{Read, Seek, SeekFrom};
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("data.gguf");
+        std::fs::write(&path, b"abcdefgh")?;
+        let mut reader = Reader::open(&path)?;
+        #[cfg(feature = "gguf-mmap")]
+        {
+            assert!(matches!(reader, Reader::Mapped { .. }));
+            assert!(fs2::FileExt::try_lock_exclusive(&File::open(&path)?).is_err());
+        }
+        reader.seek(SeekFrom::End(-3))?;
+        let mut data = [0; 3];
+        reader.read_exact(&mut data)?;
+        assert_eq!(&data, b"fgh");
+        reader.rewind()?;
+        reader.read_exact(&mut data)?;
+        assert_eq!(&data, b"abc");
+        drop(reader);
+        fs2::FileExt::try_lock_exclusive(&File::open(path)?)?;
+        Ok(())
+    }
 
     #[test]
     fn reject_invalid_truncated_and_unrelated_gguf() -> Result<()> {

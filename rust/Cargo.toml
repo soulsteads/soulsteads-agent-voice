@@ -8,6 +8,7 @@ rust-version = "1.95"
 
 [features]
 default = []
+gguf-mmap = ["dep:memmap2"]
 https = ["reqwest/rustls-tls-native-roots"]
 onnx = ["dep:sherpa-onnx", "dep:ort", "dep:ort-sys", "dep:tokenizers"]
 shared = ["onnx", "sherpa-onnx/shared"]
@@ -40,6 +41,7 @@ fs2 = "0.4"
 futures-util = { version = "0.3", default-features = false, features = ["std"] }
 hound = "3.5"
 indexmap = { version = "2", features = ["serde"] }
+memmap2 = { version = "0.9", optional = true }
 livekit = { version = "0.15", optional = true, features = ["rustls-tls-native-roots"] }
 neutts-mini-1 = { version = "0.2.0", optional = true }
 opus-pure = "0.2.7"

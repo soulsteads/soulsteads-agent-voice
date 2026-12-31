@@ -5,6 +5,98 @@ use anyhow::{Result, ensure};
 use candle_core::{Device, Tensor};
 use serde_json::{Value, json};
 
+// Exercise the same packed checkpoint loader as Nemotron, including the
+// single-frame and batched kernels. No installed weights are required.
+pub fn probe_q8(hw: &Hardware) -> Result<()> {
+    use candle_core::quantized::{GgmlDType, QTensor, gguf_file};
+    let values: Vec<f32> = (0..8 * 64)
+        .map(|i| if (i / 64 + i % 64) % 2 == 0 { 1. } else { -1. })
+        .collect();
+    let tensor = Tensor::from_vec(values, (8, 64), &Device::Cpu)?;
+    let packed = QTensor::quantize(&tensor, GgmlDType::Q8_0)?;
+    let mut file = std::io::Cursor::new(Vec::new());
+    gguf_file::write(&mut file, &[], &[("projection.weight", &packed)])?;
+    file.set_position(0);
+    let weight = hw.checkpoint(file)?.q8("projection", 8, 64)?;
+    for frames in [1, 4, 17] {
+        let x: Vec<f32> = (0..frames * 64)
+            .map(|i| if i % 64 == i / 64 { 1. } else { 0. })
+            .collect();
+        let (out, width) = weight.apply(&x)?;
+        ensure!(
+            width == 8
+                && out.len() == frames * width
+                && out.iter().enumerate().all(|(i, v)| {
+                    let expected = if (i / width + i % width) % 2 == 0 {
+                        1.
+                    } else {
+                        -1.
+                    };
+                    (v - expected).abs() < 0.02
+                }),
+            "Incorrect Q8_0 projection for {frames} frames"
+        );
+    }
+    Ok(())
+}
+
+fn software_adapter(name: &str) -> bool {
+    let name = name.to_ascii_lowercase();
+    [
+        "llvmpipe",
+        "lavapipe",
+        "swiftshader",
+        "softpipe",
+        "software rasterizer",
+    ]
+    .iter()
+    .any(|s| name.contains(s))
+}
+
+// Try each driver at most once when constructing the service. Explicit device
+// requests bypass detection, including deliberate use of software adapters.
+#[derive(Default)]
+pub struct Selector {
+    checked: Vec<(AudioDevice, bool)>,
+}
+
+impl Selector {
+    pub fn resolve(&mut self, selected: AudioDevice, family: &str) -> AudioDevice {
+        if selected != AudioDevice::Auto {
+            return selected;
+        }
+        self.choose(family, |device| {
+            device.validate().is_ok()
+                && std::panic::catch_unwind(|| audio_probe(device))
+                    .is_ok_and(|result| result.is_ok_and(|name| !software_adapter(&name)))
+        })
+    }
+
+    fn choose(&mut self, family: &str, check: impl Fn(AudioDevice) -> bool) -> AudioDevice {
+        use AudioDevice::*;
+        if !matches!(family, "rust-phonon" | "rust-nemotron" | "rust-pocket") {
+            return Cpu;
+        }
+        for device in [Cuda, Metal, Webgpu, Vulkan] {
+            if device == Webgpu && family == "rust-phonon" {
+                continue;
+            }
+            let ok = match self.checked.iter().find(|(d, _)| *d == device) {
+                Some((_, ok)) => *ok,
+                None => {
+                    let ok = check(device);
+                    self.checked.push((device, ok));
+                    ok
+                }
+            };
+            if ok {
+                return device;
+            }
+        }
+        Cpu
+    }
+}
+
 fn audio_probe(device: AudioDevice) -> Result<String> {
     let hw = device.open()?;
     let w = Tensor::new(&[[1f32, 2., 3.], [4., 5., 6.]], &Device::Cpu)?;
@@ -14,6 +106,9 @@ fn audio_probe(device: AudioDevice) -> Result<String> {
         rows == 2 && values == [-2., -2., 7., 16.],
         "Audio projection returned incorrect values"
     );
+    if device != AudioDevice::Vulkan {
+        probe_q8(&hw)?;
+    }
     Ok(match hw {
         Hardware::Cpu => "CPU".into(),
         #[cfg(feature = "audio-cuda")]
@@ -67,15 +162,132 @@ pub fn report(probe: bool) -> Value {
         AudioDevice::Webgpu,
         AudioDevice::Metal,
     ]
-    .map(|device| inspect(device, device.validate(), probe, || audio_probe(device)));
+    .map(|device| {
+        let mut item = inspect(device, device.validate(), probe, || audio_probe(device));
+        item["packed_q8_0"] = json!(device.validate().is_ok() && device != AudioDevice::Vulkan);
+        if let Some(name) = item["probe"]["adapter"].as_str() {
+            item["probe"]["software"] = json!(software_adapter(name));
+        }
+        item
+    });
     let candle = [CandleDevice::Cpu, CandleDevice::Cuda, CandleDevice::Metal]
         .map(|device| inspect(device, device.validate(), probe, || candle_probe(device)));
-    json!({"os":std::env::consts::OS,"arch":std::env::consts::ARCH,"audio_device": audio,"candle_device": candle})
+    json!({"gguf_mmap":cfg!(feature="gguf-mmap"),"os":std::env::consts::OS,"arch":std::env::consts::ARCH,"audio_device": audio,"candle_device": candle})
+}
+
+// Compare the matrix payload with its expanded equivalent. This is not a
+// total memory estimate: activations, workspaces and the codec are separate.
+fn q8_sizes(path: &std::path::Path) -> Result<Value> {
+    use candle_core::quantized::GgmlDType;
+    let mut file = std::io::BufReader::new(std::fs::File::open(path)?);
+    let (layout, gg) = crate::gguf::Layout::read(&mut file)?;
+    let mut count = 0;
+    let mut elements = 0u64;
+    for (key, info) in gg.tensor_infos {
+        if info.ggml_dtype == GgmlDType::Q8_0
+            && info.shape.rank() == 2
+            && key.ends_with(".weight")
+            && key != "decoder.prediction.embed.weight"
+            && (layout.family == "rust-nemotron" || key.starts_with("flow_lm.transformer.layers."))
+        {
+            count += 1;
+            elements = elements
+                .checked_add(info.shape.elem_count() as u64)
+                .ok_or_else(|| anyhow::anyhow!("Weight size overflow"))?;
+        }
+    }
+    let expanded = elements
+        .checked_mul(4)
+        .ok_or_else(|| anyhow::anyhow!("Weight size overflow"))?;
+    Ok(json!({"matrices":count, "gguf_bytes":elements/32*34, "fp32_bytes":expanded}))
+}
+
+pub fn inventory(app: &crate::Service, probe: bool) -> Value {
+    let mut result = report(probe);
+    let mut models = serde_json::Map::new();
+    for (name, entry) in &app.models {
+        if !entry.is_gguf() || !app.installed(entry) {
+            continue;
+        }
+        let mut row = json!({"device":entry.device});
+        if let Some(enabled) = entry.q8_policy() {
+            row["packed_q8"] = json!(enabled);
+            let root = app.config.model_dir.join(&entry.bundle.directory);
+            row["q8_0"] = entry
+                .weights(&root)
+                .and_then(|p| q8_sizes(&p))
+                .unwrap_or_else(|e| json!({"error":e.to_string()}));
+        }
+        models.insert(name.clone(), row);
+    }
+    result["gguf"] = Value::Object(models);
+    result
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn q8_inventory_honors_overrides_without_loading_models() -> Result<()> {
+        use candle_core::quantized::{GgmlDType, QTensor, gguf_file};
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("tiny.gguf");
+        let w = Tensor::from_vec(vec![1f32; 64], (2, 32), &Device::Cpu)?;
+        let q = QTensor::quantize(&w, GgmlDType::Q8_0)?;
+        let tokens = gguf_file::Value::Array(vec![]);
+        gguf_file::write(
+            &mut std::fs::File::create(&path)?,
+            &[
+                ("asr.rnnt.prompt_dictionary", &tokens),
+                ("asr.tokenizer.vocab", &tokens),
+            ],
+            &[
+                ("encoder.layers.0.feed_forward1.linear1.weight", &q),
+                ("encoder.layers.23.feed_forward1.linear1.weight", &q),
+                ("decoder.prediction.embed.weight", &q),
+            ],
+        )?;
+        let config = toml::from_str(&format!(
+            r#"
+            model_dir = '{}'
+            packed_q8 = false
+            [gguf.dense]
+            path = '{}'
+            [gguf.packed]
+            path = '{}'
+            packed_q8 = true
+        "#,
+            dir.path().display(),
+            path.display(),
+            path.display()
+        ))?;
+        let app = crate::Service::new(config)?;
+        let info = &inventory(&app, false)["gguf"];
+        assert_eq!(info["dense"]["packed_q8"], false);
+        assert_eq!(info["packed"]["packed_q8"], true);
+        assert_eq!(
+            info["packed"]["q8_0"],
+            json!({"matrices":2,"gguf_bytes":136,"fp32_bytes":512})
+        );
+        assert!(app.models["packed"].model.lock().unwrap().is_none());
+        Ok(())
+    }
+
+    #[test]
+    fn auto_selects_per_model_and_checks_each_backend_once() {
+        use AudioDevice::*;
+        let mut selector = Selector::default();
+        assert_eq!(selector.choose("rust-pocket", |d| d == Webgpu), Webgpu);
+        assert_eq!(
+            selector.choose("rust-nemotron", |_| panic!("duplicate probe")),
+            Webgpu
+        );
+        assert_eq!(selector.choose("rust-phonon", |d| d == Vulkan), Vulkan);
+        assert_eq!(selector.resolve(Cpu, "rust-pocket"), Cpu);
+        assert_eq!(Selector::default().choose("rust-pocket", |_| false), Cpu);
+        assert!(software_adapter("WebGPU (llvmpipe)"));
+        assert!(!software_adapter("Vulkan (AMD Radeon)"));
+    }
 
     #[test]
     fn inventory_is_lazy_and_reports_failed_probes() {

@@ -177,6 +177,7 @@ function showDetails(m) {
     ["Language hints", m.hints?.join(", ")],
     ["Weights", m.format?.toUpperCase()],
     ["Audio device", m.audio_device?.toUpperCase()],
+    ["Q8_0 projections", m.packed_q8 == null ? null : m.packed_q8 ? "Packed" : "Expanded to FP32"],
     ["Named voices", m.voices?.join(", ")],
     ["Streaming output", m.streaming_pcm ? "24 kHz mono PCM16 · speed 1" : null],
     ["Archive SHA-256", m.sha256],

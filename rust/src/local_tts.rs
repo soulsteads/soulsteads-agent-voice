@@ -11,7 +11,7 @@ use ptts::{
     tts_model::{TTSModel, prepare_text_prompt, split_into_best_sentences},
 };
 use std::path::Path;
-use xn::{Backend, Tensor, Unquantized};
+use xn::{Backend, BackendQ, Tensor, Unquantized};
 
 /// Streaming presets list their default speaker first.
 pub fn voices<'a>(family: &str, _config: &'a crate::Config) -> Option<Vec<&'a str>> {
@@ -49,6 +49,7 @@ pub fn phonon(path: &Path, device: AudioDevice) -> Result<Synth> {
         _ => Quant::F32,
     };
     let backend = match device {
+        AudioDevice::Auto => anyhow::bail!("Unresolved audio device"),
         AudioDevice::Cpu => DeviceKind::Cpu,
         AudioDevice::Vulkan => DeviceKind::Vulkan,
         AudioDevice::Cuda => DeviceKind::Cuda,
@@ -136,41 +137,77 @@ pub trait Pocket: Send {
     ) -> Result<()>;
 }
 
-struct PocketModel<B: Backend> {
-    model: TTSModel<Unquantized<f32, B>>,
-    alba: Voice<B>,
-    marius: Voice<B>,
+struct PocketModel<Q: BackendQ<T = f32>> {
+    model: TTSModel<Q>,
+    alba: Voice<Q::B>,
+    marius: Voice<Q::B>,
 }
 
-pub fn pocket(path: &Path, device: AudioDevice) -> Result<Box<dyn Pocket>> {
+pub fn pocket(path: &Path, device: AudioDevice, packed_q8: bool) -> Result<Box<dyn Pocket>> {
+    let mut gguf_reader = None;
+    let mut packed = false;
+    if path.extension().is_some_and(|s| s == "gguf") {
+        use std::io::Seek;
+        let mut file = crate::gguf::Reader::open(path)?;
+        let (layout, _) = crate::gguf::Layout::read(&mut file)?;
+        ensure!(layout.family == "rust-pocket", "Expected Pocket GGUF");
+        file.rewind()?;
+        packed = packed_q8 && layout.dtype == candle_core::quantized::GgmlDType::Q8_0;
+        gguf_reader = Some(file);
+    }
     match device.open()? {
-        Hardware::Cpu => Ok(Box::new(PocketModel::load(path, &xn::CPU)?)),
+        Hardware::Cpu if packed => {
+            PocketModel::<xn::quantized::Q80F32>::load(path, &xn::CPU, gguf_reader)
+        }
+        Hardware::Cpu => PocketModel::<Unquantized<f32, _>>::load(path, &xn::CPU, gguf_reader),
         #[cfg(feature = "vulkan")]
-        Hardware::Vulkan(d) => Ok(Box::new(PocketModel::load(path, &d)?)),
+        Hardware::Vulkan(d) => PocketModel::<Unquantized<f32, _>>::load(path, &d, gguf_reader),
         #[cfg(feature = "audio-cuda")]
-        Hardware::Cuda(d) => Ok(Box::new(PocketModel::load(path, &d)?)),
+        Hardware::Cuda(d) if packed => {
+            PocketModel::<xn::cuda_backend::q8::Q8<f32>>::load(path, &d, gguf_reader)
+        }
+        #[cfg(feature = "audio-cuda")]
+        Hardware::Cuda(d) => PocketModel::<Unquantized<f32, _>>::load(path, &d, gguf_reader),
         #[cfg(feature = "webgpu")]
-        Hardware::Webgpu(d) => Ok(Box::new(PocketModel::load(path, &d)?)),
+        Hardware::Webgpu(d) if packed => {
+            PocketModel::<xn::webgpu_backend::quantization::Q8F32>::load(path, &d, gguf_reader)
+        }
+        #[cfg(feature = "webgpu")]
+        Hardware::Webgpu(d) => PocketModel::<Unquantized<f32, _>>::load(path, &d, gguf_reader),
         #[cfg(all(feature = "metal", target_os = "macos"))]
-        Hardware::Metal(d) => Ok(Box::new(PocketModel::load(path, &d)?)),
+        Hardware::Metal(d) if packed => {
+            PocketModel::<xn::metal_backend::q8::Q8<f32>>::load(path, &d, gguf_reader)
+        }
+        #[cfg(all(feature = "metal", target_os = "macos"))]
+        Hardware::Metal(d) => PocketModel::<Unquantized<f32, _>>::load(path, &d, gguf_reader),
     }
 }
 
-impl<B: Backend> PocketModel<B> {
-    fn load(path: &Path, device: &B) -> Result<Self> {
+impl<Q: BackendQ<T = f32>> PocketModel<Q> {
+    fn load(
+        path: &Path,
+        device: &Q::B,
+        gguf_reader: Option<crate::gguf::Reader>,
+    ) -> Result<Box<dyn Pocket>> {
         let root = path.parent().context("Missing Pocket TTS directory")?;
         let cfg = serde_json::from_str(include_str!("../../assets/pocket-english.json"))?;
-        let weights = ptts::loader::load_weights::<Unquantized<f32, B>>(path, device)?;
+        let weights = match gguf_reader {
+            Some(file) => {
+                xn::nn::VB::load_gguf_with_key_map(file, device.clone(), ptts::loader::remap_key)?
+                    .root()
+            }
+            None => ptts::loader::load_weights::<Q>(path, device)?,
+        };
         let tokenizer = Tok::open(&root.join("tokenizer.json"))?;
         let model = TTSModel::load(&weights, Box::new(tokenizer), &cfg, &Default::default())?;
-        Ok(Self {
+        Ok(Box::new(Self {
             model,
             alba: Voice::load(&root.join("alba.safetensors"), device)?,
             marius: Voice::load(&root.join("marius.safetensors"), device)?,
-        })
+        }))
     }
 }
-impl<B: Backend> Pocket for PocketModel<B> {
+impl<Q: BackendQ<T = f32>> Pocket for PocketModel<Q> {
     fn stream(
         &self,
         text: &str,

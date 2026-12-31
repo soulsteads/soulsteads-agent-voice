@@ -1,4 +1,8 @@
-#![cfg_attr(not(feature = "neutts"), forbid(unsafe_code))]
+#![cfg_attr(
+    not(any(feature = "neutts", feature = "gguf-mmap")),
+    forbid(unsafe_code)
+)]
+#![cfg_attr(all(feature = "gguf-mmap", not(feature = "neutts")), deny(unsafe_code))]
 // wgpu adapter types require deeper Send/Sync trait resolution in Axum.
 #![cfg_attr(feature = "webgpu", recursion_limit = "256")]
 
@@ -120,6 +124,7 @@ struct Config {
     model_dir: PathBuf,
     provider: String,
     audio_device: AudioDevice,
+    packed_q8: bool,
     candle_device: CandleDevice,
     gguf: BTreeMap<String, gguf::Spec>,
     openai: OpenAISettings,
@@ -139,6 +144,7 @@ impl Default for Config {
                 .join(".cache/agent-voice"),
             provider: "cpu".into(),
             audio_device: Default::default(),
+            packed_q8: true,
             candle_device: Default::default(),
             gguf: Default::default(),
             openai: OpenAISettings::default(),
@@ -270,6 +276,7 @@ impl Service {
             );
         }
         let mut models = IndexMap::new();
+        let mut selector = hardware::Selector::default();
         for (name, mut b) in bundles {
             if matches!(b.family.as_str(), "whisper" | "rust-whisper")
                 && b.language_hints.is_empty()
@@ -290,13 +297,20 @@ impl Service {
                     .collect();
             }
             let spec = config.gguf.get(&name);
+            let device = selector.resolve(
+                config
+                    .audio_device
+                    .for_model(&b.family, spec.and_then(|s| s.device))?,
+                &b.family,
+            );
+            let packed_q8 = spec.and_then(|s| s.packed_q8).unwrap_or(config.packed_q8)
+                && device != AudioDevice::Vulkan;
             models.insert(
                 name,
                 Entry {
                     checkpoint: spec.map(|s| s.path.clone()),
-                    device: config
-                        .audio_device
-                        .for_model(&b.family, spec.and_then(|s| s.device))?,
+                    device,
+                    packed_q8,
                     bundle: b,
                     model: Mutex::new(None),
                 },
@@ -432,6 +446,9 @@ async fn models(State(app): State<App>) -> Json<Value> {
         }
         if entry.is_gguf() {
             item["format"] = json!("gguf");
+            if let Some(enabled) = entry.q8_policy() {
+                item["packed_q8"] = json!(enabled);
+            }
         }
         if !entry.bundle.language_hints.is_empty() {
             item["language_hints"] = json!(entry.bundle.language_hints);
@@ -507,7 +524,7 @@ async fn main() -> Result<()> {
         Some(Command::Hardware { probe }) => {
             println!(
                 "{}",
-                serde_json::to_string_pretty(&hardware::report(probe))?
+                serde_json::to_string_pretty(&hardware::inventory(&app, probe))?
             );
             return Ok(());
         }

@@ -2,9 +2,9 @@
 //! Only immutable weights are shared. Each microphone has independent feature,
 //! attention, depthwise convolution and prediction-network history.
 use anyhow::{Context, Result, ensure};
-use candle_core::{Device, quantized::gguf_file::Content};
+use candle_core::{Device, quantized::GgmlDType};
 use rustfft::{Fft, FftPlanner, num_complex::Complex32};
-use std::{collections::HashMap, fs::File, io::BufReader, path::Path, sync::Arc};
+use std::{collections::HashMap, io::Seek, path::Path, sync::Arc};
 
 const WIDTH: usize = 1024;
 const HIDDEN: usize = 640;
@@ -72,10 +72,17 @@ pub struct Engine {
 }
 
 impl Engine {
-    pub fn load(path: &Path, device: crate::accelerator::AudioDevice) -> Result<Self> {
+    pub fn load(
+        path: &Path,
+        device: crate::accelerator::AudioDevice,
+        packed_q8: bool,
+    ) -> Result<Self> {
         let hardware = device.open()?;
-        let mut file = BufReader::new(File::open(path)?);
-        let gg = Content::read(&mut file)?;
+        let mut file = crate::gguf::Reader::open(path)?;
+        let (layout, gg) = crate::gguf::Layout::read(&mut file)?;
+        ensure!(layout.family == "rust-nemotron", "Expected Nemotron GGUF");
+        file.rewind()?;
+        let checkpoint = hardware.checkpoint(file)?;
         let strings = |name: &str| -> Result<Vec<String>> {
             gg.metadata
                 .get(name)
@@ -99,9 +106,7 @@ impl Engine {
         let mut keys: Vec<_> = gg.tensor_infos.keys().collect();
         keys.sort_by_key(|k| gg.tensor_infos[*k].offset);
         for key in keys {
-            let t = gg
-                .tensor(&mut file, key, &Device::Cpu)?
-                .dequantize(&Device::Cpu)?;
+            let info = &gg.tensor_infos[key];
             let (group, name) = if let Some(s) = key.strip_prefix("encoder.layers.") {
                 let (num, s) = s.split_once('.').context("Invalid layer")?;
                 (
@@ -114,18 +119,26 @@ impl Engine {
                 (&mut weights, key.as_str())
             };
             if let Some(name) = name.strip_suffix(".weight")
-                && (t.rank() == 2
+                && (info.shape.rank() == 2
                     || matches!(
                         name,
                         "encoder.pre_encode.conv.3" | "encoder.pre_encode.conv.6"
                     ))
                 && name != "decoder.prediction.embed"
             {
-                group.matrices.insert(name.into(), hardware.upload(t)?);
+                let matrix = match info.shape.dims() {
+                    &[rows, cols] if info.ggml_dtype == GgmlDType::Q8_0 && packed_q8 => {
+                        checkpoint.q8(key.trim_end_matches(".weight"), rows, cols)?
+                    }
+                    _ => hardware.upload(candle_core::Tensor::from_vec(
+                        checkpoint.dense(key)?,
+                        info.shape.clone(),
+                        &Device::Cpu,
+                    )?)?,
+                };
+                group.matrices.insert(name.into(), matrix);
             } else {
-                group
-                    .vectors
-                    .insert(name.into(), t.flatten_all()?.to_vec1()?);
+                group.vectors.insert(name.into(), checkpoint.dense(key)?);
             }
         }
         // Cache the relative key projections for offsets +59 through -3.
