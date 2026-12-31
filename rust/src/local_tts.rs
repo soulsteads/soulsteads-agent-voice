@@ -1,4 +1,5 @@
-//! CPU speech engines. Both yield mono 24 kHz frames and stop on a failed send.
+//! Native speech engines. Both yield mono 24 kHz frames and stop on a failed send.
+use crate::{AudioDevice, accelerator::Hardware};
 use anyhow::{Context, Result, ensure};
 use ptts::{
     checkpoint::{Checkpoint, ResolveOptions},
@@ -10,7 +11,7 @@ use ptts::{
     tts_model::{TTSModel, prepare_text_prompt, split_into_best_sentences},
 };
 use std::path::Path;
-use xn::{CpuDevice, Tensor, Unquantized};
+use xn::{Backend, Tensor, Unquantized};
 
 /// Streaming presets list their default speaker first.
 pub fn voices(family: &str) -> Option<&'static [&'static str]> {
@@ -23,15 +24,35 @@ pub fn voices(family: &str) -> Option<&'static [&'static str]> {
     }
 }
 
-pub fn phonon(root: &Path) -> Result<Synth> {
+pub fn phonon(path: &Path, device: AudioDevice) -> Result<Synth> {
+    use candle_core::quantized::GgmlDType;
+    let root = path.parent().context("Missing Phonon directory")?;
+    let layout = crate::gguf::Layout::inspect(path)?;
+    ensure!(layout.family == "rust-phonon", "Expected Phonon GGUF");
+    // Vulkan accepts float linears. The xn reader expands quantized GGUF
+    // tensors at load time when the requested compute type is F32.
+    let quant = match (layout.dtype, device) {
+        (GgmlDType::Q8_0, AudioDevice::Cpu | AudioDevice::Cuda) => Quant::Q80,
+        (GgmlDType::Q4K, AudioDevice::Cpu) => Quant::Q4k,
+        _ => Quant::F32,
+    };
+    let backend = match device {
+        AudioDevice::Cpu => DeviceKind::Cpu,
+        AudioDevice::Vulkan => DeviceKind::Vulkan,
+        AudioDevice::Cuda => DeviceKind::Cuda,
+    };
     let ck = Checkpoint::resolve(
         root,
         ResolveOptions {
-            quant: Quant::Q80,
-            weights: None,
+            quant,
+            weights: Some(
+                path.file_name()
+                    .and_then(|s| s.to_str())
+                    .context("Invalid GGUF file name")?,
+            ),
         },
     )?;
-    let mut synth = ck.builder(Lang::En).device(DeviceKind::Cpu).build()?;
+    let mut synth = ck.builder(Lang::En).device(backend).build()?;
     ck.register_voices(&mut synth);
     ensure!(
         synth.sample_rate() == 24000,
@@ -40,18 +61,15 @@ pub fn phonon(root: &Path) -> Result<Synth> {
     Ok(synth)
 }
 
-type Backend = Unquantized<f32, CpuDevice>;
-type Prefix = StreamingTransformerState<f32, CpuDevice>;
-
-struct Voice {
-    prefix: Prefix,
+struct Voice<B: Backend> {
+    prefix: StreamingTransformerState<f32, B>,
     length: usize,
 }
 
-impl Voice {
+impl<B: Backend> Voice<B> {
     // Kyutai's public preset files store the prefilled attention state, with
     // keys and values in separate planes. Only the prefix before offset is used.
-    fn load(path: &Path) -> Result<Self> {
+    fn load(path: &Path, device: &B) -> Result<Self> {
         let data = candle_core::safetensors::load(path, &candle_core::Device::Cpu)?;
         let mut layer_states = Vec::new();
         let mut length = 0;
@@ -79,7 +97,7 @@ impl Voice {
                     .narrow(1, 0, used)?
                     .flatten_all()?
                     .to_vec1::<f32>()?;
-                Ok(Tensor::from_vec(values, (1, used, heads, dim), &xn::CPU)?)
+                Ok(Tensor::from_vec(values, (1, used, heads, dim), device)?)
             };
             layer_states.push(LayerAttentionState::FlowLm(StreamingMHAState {
                 k_cache: plane(0)?,
@@ -89,37 +107,57 @@ impl Voice {
             }));
         }
         Ok(Self {
-            prefix: Prefix { layer_states },
+            prefix: StreamingTransformerState { layer_states },
             length,
         })
     }
 }
 
-pub struct Pocket {
-    model: TTSModel<Backend>,
-    alba: Voice,
-    marius: Voice,
+pub trait Pocket: Send {
+    fn stream(
+        &self,
+        text: &str,
+        voice: &str,
+        emit: &mut dyn FnMut(Vec<f32>) -> Result<()>,
+    ) -> Result<()>;
 }
 
-impl Pocket {
-    pub fn load(root: &Path) -> Result<Self> {
+struct PocketModel<B: Backend> {
+    model: TTSModel<Unquantized<f32, B>>,
+    alba: Voice<B>,
+    marius: Voice<B>,
+}
+
+pub fn pocket(path: &Path, device: AudioDevice) -> Result<Box<dyn Pocket>> {
+    match device.open()? {
+        Hardware::Cpu => Ok(Box::new(PocketModel::load(path, &xn::CPU)?)),
+        #[cfg(feature = "vulkan")]
+        Hardware::Vulkan(d) => Ok(Box::new(PocketModel::load(path, &d)?)),
+        #[cfg(feature = "audio-cuda")]
+        Hardware::Cuda(d) => Ok(Box::new(PocketModel::load(path, &d)?)),
+    }
+}
+
+impl<B: Backend> PocketModel<B> {
+    fn load(path: &Path, device: &B) -> Result<Self> {
+        let root = path.parent().context("Missing Pocket TTS directory")?;
         let cfg = serde_json::from_str(include_str!("../../assets/pocket-english.json"))?;
-        let weights =
-            ptts::loader::load_weights::<Backend>(&root.join("model.safetensors"), &xn::CPU)?;
+        let weights = ptts::loader::load_weights::<Unquantized<f32, B>>(path, device)?;
         let tokenizer = Tok::open(&root.join("tokenizer.json"))?;
         let model = TTSModel::load(&weights, Box::new(tokenizer), &cfg, &Default::default())?;
         Ok(Self {
             model,
-            alba: Voice::load(&root.join("alba.safetensors"))?,
-            marius: Voice::load(&root.join("marius.safetensors"))?,
+            alba: Voice::load(&root.join("alba.safetensors"), device)?,
+            marius: Voice::load(&root.join("marius.safetensors"), device)?,
         })
     }
-
-    pub fn stream(
+}
+impl<B: Backend> Pocket for PocketModel<B> {
+    fn stream(
         &self,
         text: &str,
         voice: &str,
-        mut emit: impl FnMut(Vec<f32>) -> Result<()>,
+        emit: &mut dyn FnMut(Vec<f32>) -> Result<()>,
     ) -> Result<()> {
         let voice = match voice {
             "alba" => &self.alba,

@@ -2,7 +2,7 @@
 //! Only immutable weights are shared. Each microphone has independent feature,
 //! attention, depthwise convolution and prediction-network history.
 use anyhow::{Context, Result, ensure};
-use candle_core::{Device, Tensor, quantized::gguf_file::Content};
+use candle_core::{Device, quantized::gguf_file::Content};
 use rustfft::{Fft, FftPlanner, num_complex::Complex32};
 use std::{collections::HashMap, fs::File, io::BufReader, path::Path, sync::Arc};
 
@@ -18,7 +18,7 @@ const HISTORY: usize = 16 * 160 + 201;
 
 #[derive(Default)]
 struct Weights {
-    matrices: HashMap<String, Tensor>,
+    matrices: HashMap<String, crate::accelerator::Matrix>,
     vectors: HashMap<String, Vec<f32>>,
 }
 
@@ -35,9 +35,7 @@ impl Weights {
             .matrices
             .get(name)
             .with_context(|| format!("Missing matrix {name}"))?;
-        let (cols, rows) = w.dims2()?;
-        let input = Tensor::from_slice(x, (x.len() / cols, cols), &Device::Cpu)?;
-        let mut y = input.matmul(w)?.flatten_all()?.to_vec1::<f32>()?;
+        let (mut y, rows) = w.apply(x)?;
         if let Some(b) = self.vectors.get(&format!("{name}.bias")) {
             ensure!(b.len() == rows, "Invalid bias {name}");
             for row in y.chunks_exact_mut(rows) {
@@ -74,7 +72,8 @@ pub struct Engine {
 }
 
 impl Engine {
-    pub fn load(path: &Path) -> Result<Self> {
+    pub fn load(path: &Path, device: crate::accelerator::AudioDevice) -> Result<Self> {
+        let hardware = device.open()?;
         let mut file = BufReader::new(File::open(path)?);
         let gg = Content::read(&mut file)?;
         let strings = |name: &str| -> Result<Vec<String>> {
@@ -122,7 +121,7 @@ impl Engine {
                     ))
                 && name != "decoder.prediction.embed"
             {
-                group.matrices.insert(name.into(), t.flatten_from(1)?.t()?);
+                group.matrices.insert(name.into(), hardware.upload(t)?);
             } else {
                 group
                     .vectors

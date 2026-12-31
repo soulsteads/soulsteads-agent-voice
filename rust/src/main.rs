@@ -1,10 +1,12 @@
 #![cfg_attr(not(feature = "neutts"), forbid(unsafe_code))]
 
+mod accelerator;
 mod agents;
 mod audio;
 #[cfg(feature = "onnx")]
 mod cohere;
 mod docs;
+mod gguf;
 mod library;
 mod local_tts;
 mod native;
@@ -20,6 +22,7 @@ mod streaming;
 mod synthesis;
 mod vad;
 
+use accelerator::AudioDevice;
 use anyhow::{Result, ensure};
 use axum::{
     Json, Router,
@@ -103,6 +106,8 @@ struct OpenAISettings {
 struct Config {
     model_dir: PathBuf,
     provider: String,
+    audio_device: AudioDevice,
+    gguf: BTreeMap<String, gguf::Spec>,
     openai: OpenAISettings,
     threads: i32,
     agents: BTreeMap<String, agents::Agent>,
@@ -117,6 +122,8 @@ impl Default for Config {
             model_dir: PathBuf::from(std::env::var_os("HOME").unwrap_or_default())
                 .join(".cache/agent-voice"),
             provider: "cpu".into(),
+            audio_device: Default::default(),
+            gguf: Default::default(),
             openai: OpenAISettings::default(),
             threads: 2,
             agents: Default::default(),
@@ -127,14 +134,14 @@ impl Default for Config {
         }
     }
 }
-#[derive(Deserialize)]
+#[derive(Clone, Deserialize)]
 struct Weight {
     name: String,
     url: String,
     sha256: String,
     size: u64,
 }
-#[derive(Deserialize)]
+#[derive(Clone, Deserialize)]
 struct Bundle {
     #[serde(default)]
     files: Vec<Weight>,
@@ -206,7 +213,8 @@ impl Service {
             config.threads > 0 && matches!(config.provider.as_str(), "cpu" | "cuda" | "coreml"),
             "Invalid threads/provider"
         );
-        let bundles = native::catalog()?;
+        let mut bundles = native::catalog()?;
+        gguf::register(&config, &mut bundles)?;
         ensure!(
             config.provider == "cpu" || cfg!(feature = "onnx"),
             "GPU provider requires a matching ONNX build"
@@ -261,9 +269,12 @@ impl Service {
                     .map(String::from)
                     .collect();
             }
+            let spec = config.gguf.get(&name);
             models.insert(
                 name,
                 Entry {
+                    checkpoint: spec.map(|s| s.path.clone()),
+                    device: spec.and_then(|s| s.device).unwrap_or(config.audio_device),
                     bundle: b,
                     model: Mutex::new(None),
                 },
@@ -286,6 +297,9 @@ impl Service {
     // The installer atomically publishes each directory. Check on demand so a
     // running server sees completed downloads and never a staging directory.
     fn installed(&self, entry: &Entry) -> bool {
+        if let Some(path) = &entry.checkpoint {
+            return path.is_file();
+        }
         self.config.model_dir.join(&entry.bundle.directory).is_dir()
     }
 
@@ -391,6 +405,12 @@ async fn models(State(app): State<App>) -> Json<Value> {
             "id": name, "task": entry.bundle.task,
             "object": "model", "owned_by": "local", "created": 0
         });
+        if entry.supports_device() {
+            item["audio_device"] = json!(entry.device);
+        }
+        if entry.is_gguf() {
+            item["format"] = json!("gguf");
+        }
         if !entry.bundle.language_hints.is_empty() {
             item["language_hints"] = json!(entry.bundle.language_hints);
         }

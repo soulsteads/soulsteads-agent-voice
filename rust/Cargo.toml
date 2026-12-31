@@ -14,6 +14,8 @@ shared = ["onnx", "sherpa-onnx/shared"]
 candle-tts = ["dep:any-tts"]
 neutts = ["dep:neutts-mini-1"]
 cuda = ["shared", "ort/cuda"]
+audio-cuda = ["ptts/cuda"]
+vulkan = ["ptts/vulkan"]
 coreml = ["shared", "ort/coreml"]
 livekit = ["sherpa-onnx?/shared", "dep:livekit"]
 

@@ -143,6 +143,7 @@ function action(m, inDetails = false) {
   }
   const attr = `data-model="${esc(m.id)}" class="ss-button"`;
   if (m.installed) return `<button ${attr} data-action="activate">Use model</button>`;
+  if (m.configured) return "File unavailable";
   if (m.downloadable === false) return inDetails ? "" : `<button class="ss-button" data-info="${esc(m.id)}">${icon("download")}Get files</button>`;
   return `<button ${attr} data-action="download">${icon("download")}${job?.error?"Retry":"Download"}</button>`;
 }
@@ -174,12 +175,14 @@ function showDetails(m) {
     ["Runtime", m.runtime || (m.publisher === "Server" ? "Configured server" : "Local checkpoint")],
     ["Languages", m.languages],
     ["Language hints", m.hints?.join(", ")],
+    ["Weights", m.format?.toUpperCase()],
+    ["Audio device", m.audio_device?.toUpperCase()],
     ["Named voices", m.voices?.join(", ")],
     ["Streaming output", m.streaming_pcm ? "24 kHz mono PCM16 · speed 1" : null],
     ["Archive SHA-256", m.sha256],
     ...Object.entries(m.checksums || {}).map(([file, hash]) => [file+" SHA-256",hash]),
   ];
-  const mirror = !m.installed && m.downloadable === false
+  const mirror = !m.configured && !m.installed && m.downloadable === false
     ? `<h3>Offline installation</h3>
       <p>Save each file under a folder named <code>mirror</code> using the paths below.</p>
       <ul>${Object.entries(m.sources).map(([path,url]) =>

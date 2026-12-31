@@ -1,0 +1,17 @@
+# Use "cpu" (default), "vulkan" or "cuda" for native audio.
+audio_device = "cpu"
+
+# These are examples of local, operator-owned files. Keep only entries you use.
+[gguf.meeting-asr]
+path = "/models/nemotron/nemotron-3.5-asr-streaming-0.6b.q8_0.gguf"
+
+[gguf.small-voice]
+path = "/models/phonon/model.q4k.gguf"
+
+[gguf.pocket-local]
+path = "/models/pocket/pocket-tts.q8.gguf"
+device = "cpu"
+
+[openai.models]
+local-tts = "small-voice"
+local-stt = "meeting-asr"

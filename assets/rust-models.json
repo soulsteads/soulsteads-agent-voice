@@ -400,5 +400,46 @@
         "size": 2471258
       }
     ]
+  },
+  "phonon-31m-en-q4k": {
+    "task": "tts",
+    "directory": "rust-phonon-31m-en-q4k",
+    "family": "rust-phonon",
+    "title": "Phonon 31M English Q4_K",
+    "publisher": "Gradium",
+    "languages": "English",
+    "archive_size": 55625262,
+    "files": [
+      {
+        "name": "config.json",
+        "url": "https://huggingface.co/gradium/phonon-31m-en/resolve/a924866d9e6e2ad91fc3c797d3ef28587f021026/config.json",
+        "sha256": "b5d0f88353638370d94035b7d73d7d6577c0554d78f8d7ecfd40490aae39ae85",
+        "size": 4634
+      },
+      {
+        "name": "model.q4k.gguf",
+        "url": "https://huggingface.co/gradium/phonon-31m-en/resolve/a924866d9e6e2ad91fc3c797d3ef28587f021026/model.q4k.gguf",
+        "sha256": "b89e867e995b45835cbe30564fe360178fb39f1fe457c13e1e559c2e4260e4f3",
+        "size": 55075168
+      },
+      {
+        "name": "default-voice.safetensors",
+        "url": "https://huggingface.co/gradium/phonon-31m-en/resolve/a924866d9e6e2ad91fc3c797d3ef28587f021026/default-voice.safetensors",
+        "sha256": "dc537478eaadc1a5257fcda2e3501ab81e14c111a5d95a5838f350db2afd0f1a",
+        "size": 256136
+      },
+      {
+        "name": "tokenizer.json",
+        "url": "https://huggingface.co/gradium/phonon-31m-en/resolve/a924866d9e6e2ad91fc3c797d3ef28587f021026/tokenizer.json",
+        "sha256": "691a00068fa7b989f2f3e5ae5daa2d1a5bb319f2d5360deafcfb19a8bb6e7936",
+        "size": 277967
+      },
+      {
+        "name": "LICENSE",
+        "url": "https://huggingface.co/gradium/phonon-31m-en/resolve/a924866d9e6e2ad91fc3c797d3ef28587f021026/LICENSE",
+        "sha256": "c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4",
+        "size": 11357
+      }
+    ]
   }
 }

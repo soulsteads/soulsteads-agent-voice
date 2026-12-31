@@ -45,6 +45,8 @@ pub fn catalog() -> Result<IndexMap<String, Bundle>> {
 
 pub struct Entry {
     pub bundle: Bundle,
+    pub checkpoint: Option<PathBuf>,
+    pub device: crate::AudioDevice,
     pub model: Mutex<Option<(String, Model)>>,
 }
 
@@ -52,7 +54,7 @@ pub enum Model {
     #[cfg(feature = "candle-tts")]
     VibeVoice(Box<dyn any_tts::TtsModel>),
     Phonon(ptts::synth::Synth),
-    Pocket(Box<crate::local_tts::Pocket>),
+    Pocket(Box<dyn crate::local_tts::Pocket>),
     Nemotron(std::sync::Arc<crate::nemotron::Engine>),
     Whisper(Box<WhisperCandle>),
     #[cfg(unix)]
@@ -63,6 +65,27 @@ pub enum Model {
 }
 
 impl Entry {
+    pub fn supports_device(&self) -> bool {
+        matches!(
+            self.bundle.family.as_str(),
+            "rust-phonon" | "rust-nemotron" | "rust-pocket"
+        )
+    }
+    pub fn is_gguf(&self) -> bool {
+        self.checkpoint.is_some() || self.bundle.files.iter().any(|f| f.name.ends_with(".gguf"))
+    }
+    fn weights(&self, root: &Path) -> Result<PathBuf> {
+        if let Some(path) = &self.checkpoint {
+            return Ok(path.clone());
+        }
+        let file = self
+            .bundle
+            .files
+            .iter()
+            .find(|f| f.name.ends_with(".gguf") || f.name == "model.safetensors")
+            .ok_or_else(|| anyhow::anyhow!("Missing audio weights"))?;
+        Ok(root.join(&file.name))
+    }
     pub fn load(&self, name: &str, config: &Config, language: &str) -> Result<Model> {
         let root = config.model_dir.join(&self.bundle.directory);
         match self.bundle.family.as_str() {
@@ -79,12 +102,16 @@ impl Entry {
                 );
                 Ok(Model::VibeVoice(model))
             }
-            "rust-phonon" => Ok(Model::Phonon(crate::local_tts::phonon(&root)?)),
-            "rust-pocket" => Ok(Model::Pocket(Box::new(crate::local_tts::Pocket::load(
-                &root,
-            )?))),
+            "rust-phonon" => Ok(Model::Phonon(crate::local_tts::phonon(
+                &self.weights(&root)?,
+                self.device,
+            )?)),
+            "rust-pocket" => Ok(Model::Pocket(crate::local_tts::pocket(
+                &self.weights(&root)?,
+                self.device,
+            )?)),
             "rust-nemotron" => Ok(Model::Nemotron(std::sync::Arc::new(
-                crate::nemotron::Engine::load(&root.join(&self.bundle.files[0].name))?,
+                crate::nemotron::Engine::load(&self.weights(&root)?, self.device)?,
             ))),
             "rust-whisper" => Ok(Model::Whisper(load_whisper(&root, name)?)),
             #[cfg(unix)]
@@ -250,7 +277,7 @@ mod tests {
         let entries = catalog()?;
         assert_eq!(
             entries.len(),
-            8 + usize::from(cfg!(unix))
+            9 + usize::from(cfg!(unix))
                 + usize::from(cfg!(feature = "candle-tts"))
                 + if cfg!(feature = "onnx") { 48 } else { 0 }
         );

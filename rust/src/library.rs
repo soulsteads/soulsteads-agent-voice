@@ -170,9 +170,11 @@ async fn list(State(app): State<App>) -> Json<Value> {
         models.push(json!({
             "id":id, "title":b.title, "aliases":aliases, "publisher":b.publisher,
             "languages":b.languages, "task":b.task, "size":b.archive_size,
+            "configured":m.checkpoint.is_some(), "format":m.is_gguf().then_some("gguf"),
+            "audio_device":m.supports_device().then_some(m.device),
             "installed":app.installed(m), "hints":b.language_hints, "voices":voices, "streaming_pcm":streaming.is_some(),
-            "downloadable":cfg!(feature="https"), "loaded":loaded, "runtime":runtime,
-            "sha256":b.sha256, "sources":b.sources(),
+            "downloadable":m.checkpoint.is_none() && cfg!(feature="https"), "loaded":loaded, "runtime":runtime,
+            "sha256":b.sha256, "sources":m.checkpoint.is_none().then(||b.sources()),
             "checksums":b.files.iter().map(|f|(&f.name,&f.sha256)).collect::<BTreeMap<_,_>>()
         }));
     }
@@ -272,6 +274,9 @@ async fn download(
         .models
         .get(&name)
         .ok_or_else(|| Error(StatusCode::NOT_FOUND, "Unknown preset".into()))?;
+    if m.checkpoint.is_some() {
+        return Err(bad("Configured GGUF models cannot be downloaded"));
+    }
     if app.installed(m) {
         return Err(Error(StatusCode::CONFLICT, "Already installed".into()));
     }
@@ -304,6 +309,10 @@ async fn download(
 
 pub fn install(app: &Service, name: &str, source: Option<&std::path::Path>) -> Result<()> {
     let entry = &app.models[name];
+    ensure!(
+        entry.checkpoint.is_none(),
+        "Configured GGUF models cannot be installed"
+    );
     if app.installed(entry) {
         return Ok(());
     }

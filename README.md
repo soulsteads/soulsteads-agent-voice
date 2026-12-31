@@ -117,7 +117,7 @@ Use `token_env` for a bearer token environment variable and `voice` for a defaul
 
 ## Local models
 
-The [Rust catalog](assets/rust-models.json) runs on CPU. Whisper and Piper use FFai Mercury and Candle. `whisper-tiny.en` is English-only. `whisper-tiny`, `whisper-base` and `whisper-large-v3-turbo` are multilingual. These use the original OpenAI Safetensors checkpoints. `piper` reads Lessac's VITS weights directly from the ONNX file with a Rust reader and uses CMUdict for pronunciation. The ONNX file is a weight container. No native runtime is loaded for this implementation. Models are lazy-loaded and remain resident until unloaded. Check each model's license before deployment or redistribution.
+The [Rust catalog](assets/rust-models.json) runs on CPU by default. See [native CUDA and Vulkan audio](#native-cuda-and-vulkan-audio) for supported accelerators. Whisper and Piper use FFai Mercury and Candle. `whisper-tiny.en` is English-only. `whisper-tiny`, `whisper-base` and `whisper-large-v3-turbo` are multilingual. These use the original OpenAI Safetensors checkpoints. `piper` reads Lessac's VITS weights directly from the ONNX file with a Rust reader and uses CMUdict for pronunciation. The ONNX file is a weight container. No native runtime is loaded for this implementation. Models are lazy-loaded and remain resident until unloaded. Check each model's license before deployment or redistribution.
 
 On Unix, `qwen3-asr` uses the Qwen3-ASR 0.6B BF16 checkpoint (1.88 GB) with Rust CPU kernels and memory-mapped weights. BLAS and vDSP are disabled. The scalar fallback on x86 can be much slower than real time. First use can create a roughly 573 MiB decoder cache alongside the checkpoint. Set `QWEN_ASR_SIDECAR=0` to disable that cache. Use `rust-qwen3-asr` for this implementation when the ONNX feature is enabled. Omit the language to detect it automatically or pass a supported code such as `en`, `zh` or `yue`. Language selection and decoding state are per request. The `threads` setting applies to Qwen and Sherpa. Use `RAYON_NUM_THREADS` to limit Candle CPU parallelism.
 
@@ -128,10 +128,11 @@ Use **Models** to download a preset, activate it for speech and see its voice na
 | Model ID | Voices | Download | Build and weights |
 | --- | --- | --- | --- |
 | `phonon-31m-en` | `default` | 65 MB | Default build, [Gradium Phonon Q8](https://huggingface.co/gradium/phonon-31m-en), Apache 2.0 |
+| `phonon-31m-en-q4k` | `default` | 56 MB | Default build, [Gradium Phonon Q4_K](https://huggingface.co/gradium/phonon-31m-en), Apache 2.0 |
 | `pocket-tts` | `alba`, `marius` | 232 MB | Default build, [Kyutai Pocket TTS](https://huggingface.co/kyutai/pocket-tts-without-voice-cloning), CC BY 4.0. This release uses preset voices and has no cloning interface. |
 | `vibevoice-realtime-0.5b` | `en-Emma_woman`, `en-Davis_man` | 2.05 GB | Enable `candle-tts` for [Microsoft VibeVoice Realtime](https://huggingface.co/microsoft/VibeVoice-Realtime-0.5B), MIT. The bundle includes the [Qwen2.5 tokenizer](https://huggingface.co/Qwen/Qwen2.5-0.5B) and [Microsoft voice presets](https://github.com/microsoft/VibeVoice/tree/16fb2cb1217c9934a886e1948ffb06120caa2df5/demo/voices/streaming_model). |
 
-The first two engines run in Rust through `ptts` and `xn`. For online installation of all three, build with `--features https,candle-tts`. For offline imports, keep the `voices/` subdirectory inside the VibeVoice bundle. Download sizes are decimal and exclude runtime memory.
+Phonon and Pocket TTS run in Rust through `ptts` and `xn`. For online installation of all these presets, build with `--features https,candle-tts`. For offline imports, keep the `voices/` subdirectory inside the VibeVoice bundle. Download sizes are decimal and exclude runtime memory.
 
 ```sh
 soulsteads-voice install phonon-31m-en pocket-tts
@@ -215,11 +216,43 @@ narrator = "/path/to/authorized.wav"
 
 The installer uses [Sherpa's ASR](https://github.com/k2-fsa/sherpa-onnx/releases/tag/asr-models) and [TTS](https://github.com/k2-fsa/sherpa-onnx/releases/tag/tts-models) releases. The pinned runtime includes phonemization for the local English voices. After installation the built-in presets run offline. Optional libraries may download weights on first use. Clients cannot supply a model path, network address or command to load.
 
-### GPU and additional voices
+### Local audio GGUF files
+
+Register trusted files at startup using [examples/gguf.toml](examples/gguf.toml). Each section name becomes a model ID for the web library, `/v1/models`, the OpenAI audio endpoints and voice sessions. Weights load on first use. Clients choose IDs and cannot submit filesystem paths. Keep the following companion files in the same directory as the weights.
+
+| Checkpoint layout | Companion files | Device behavior |
+| --- | --- | --- |
+| NVIDIA Nemotron 3.5 ASR Streaming 0.6B Q8_0 | Self-contained GGUF with embedded RNN-T vocabulary and prompts | FP32 matrix projections on the selected device. Audio features, streaming state and decoding stay on CPU. |
+| Gradium Phonon 31M English Q8_0 or Q4_K | `config.json`, `tokenizer.json`, `default-voice.safetensors` | CPU uses quantized linears. CUDA can run Q8_0 directly. Vulkan and the CUDA Q4_K path expand weights at load time. |
+| Kyutai Pocket TTS English, six-layer flow LM | `tokenizer.json`, `alba.safetensors`, `marius.safetensors` | The model and voice caches use FP32 on the selected device. |
+
+GGUF describes the container. The engine still needs matching tensor names, shapes, tokenization and model architecture. Startup rejects unknown layouts, incomplete tensor data and missing companion files. Use verified files from a trusted source. Local registrations bypass the catalog downloader and its checksum verification.
+
+To create a Pocket GGUF from the installed English bundle, run this Rust example. It quantizes the flow transformer matrices to Q8_0, preserves the original files and writes `pocket-tts.q8.gguf` alongside them. Adjust the directory if you changed `model_dir`.
+
+```sh
+cargo run --release --locked --example pocket_gguf -- "$HOME/.cache/agent-voice/rust-pocket-tts"
+```
+
+Register the resulting path under `[gguf.pocket-local]` in your TOML. Use `soulsteads-voice --config voice.toml catalog` to check registration. The built-in `pocket-tts` ID continues to use its original Safetensors weights.
+
+### Native CUDA and Vulkan audio
+
+Set top-level `audio_device` to `"cpu"` (default), `"cuda"` or `"vulkan"`. It applies to the three Rust engines above, including catalog presets. A `device` inside a `[gguf.name]` section overrides it for that model. Other engines retain their own providers. The model library and `GET /v1/models` report the configured audio device. An explicit GPU selection requires a matching build and a working driver. Device initialization happens when the model loads.
+
+| Build command | Requirements |
+| --- | --- |
+| `cargo build --locked --release --features vulkan` | Vulkan SDK with `glslc` on PATH at build time, Vulkan loader and a compute driver at runtime |
+| `cargo build --locked --release --features audio-cuda` | NVIDIA CUDA Toolkit with `nvcc`, CUDA driver, cuBLAS and cuRAND. Use an Ampere or newer GPU for Phonon BF16. Set `CUDA_COMPUTE_CAP=80` for a build targeting SM 8.0 without a visible GPU. |
+| `cargo build --locked --release --features audio-cuda,vulkan` | Both toolchains. Select the device through TOML. |
+
+Add `https` to the feature list for in-app downloads. Vulkan uses the first preferred compute device and may select a software driver. Set `XN_VULKAN_DEVICE` to choose a different device index. CUDA uses device zero after `CUDA_VISIBLE_DEVICES` filtering. Accelerator memory usage can exceed the GGUF file size. Nemotron's FP32 weights alone require several GB. Measure latency on the deployment machine, especially for small batches that transfer intermediate results between host and device.
+
+### ONNX GPU providers and additional voices
 
 Choose a configuration file with `soulsteads-voice --config FILE serve`. Copy only the sections you need to `voice.toml`. Relative paths resolve from the working directory. The service lists configured adapters before loading their weights. Listing a model does not verify hardware availability.
 
-For native GPU inference, build with `--features cuda` or `--features coreml` and set top-level `provider = "cuda"` or `provider = "coreml"`. Set `SHERPA_ONNX_LIB_DIR` at build time to a compatible Sherpa ONNX shared library directory with a matching GPU-enabled ONNX Runtime. Provider and operator availability depend on the platform. Verify device use on the target machine.
+For Sherpa GPU inference, build with `--features cuda` or `--features coreml` and set top-level `provider = "cuda"` or `provider = "coreml"`. Set `SHERPA_ONNX_LIB_DIR` at build time to a compatible Sherpa ONNX shared library directory with a matching GPU-enabled ONNX Runtime. Provider and operator availability depend on the platform. Verify device use on the target machine.
 
 ### Migrating optional model configurations
 
@@ -345,11 +378,17 @@ cargo test --release --locked qwen_audio_round_trip -- --ignored
 cargo test --release --locked streaming_speech_round_trip -- --ignored
 # With vibevoice-realtime-0.5b installed
 cargo test --release --locked --features candle-tts vibevoice_first_chunk -- --ignored
+# With local-tts and local-stt set up as in examples/gguf.toml
+VOICE_TEST_GGUF_CONFIG=voice.toml cargo test --release --locked registered_gguf_round_trip -- --ignored
 # With Nemotron streaming and Piper installed
 cargo test --release --locked nemotron_stream_matches -- --ignored
 cargo clippy --locked --all-targets -- -D warnings
 # With optional SDK and WebRTC build dependencies
+# With the native CUDA and Vulkan build dependencies and CUDA libraries
 cargo test --locked --all-features
+# On the corresponding driver and device
+cargo test --locked --features vulkan vulkan_projection -- --ignored
+cargo test --locked --features audio-cuda cuda_projection -- --ignored
 ```
 
 The Rust tests use temporary model directories, generated audio and loopback fixtures. To benchmark installed models, run `cargo run --release --locked --example compare -- --runs 5`. Supply multiple base URLs via `--urls` for a comparison. The workspace patch in `rust/tokenizer-regex` adapts the two regex methods used by tokenizers to fancy-regex. This avoids pulling a C implementation through additive dependency features. Run `cargo tree --locked --edges normal,build` to inspect the default graph.

@@ -1,0 +1,64 @@
+//! Convert the installed English Pocket TTS weights to a local Q8_0 GGUF.
+//! The tokenizer and voice presets remain next to the converted file.
+use anyhow::{Result, ensure};
+use candle_core::{
+    Device,
+    quantized::{GgmlDType, QTensor, gguf_file},
+    safetensors,
+};
+use clap::Parser;
+use std::{
+    io::{BufWriter, Write},
+    path::PathBuf,
+};
+
+#[derive(Parser)]
+struct Args {
+    /// Directory containing the original model.safetensors and preset voices
+    directory: PathBuf,
+}
+
+fn main() -> Result<()> {
+    let root = Args::parse().directory;
+    let dest = root.join("pocket-tts.q8.gguf");
+    ensure!(!dest.exists(), "Output already exists");
+    let weights = safetensors::load(root.join("model.safetensors"), &Device::Cpu)?;
+    ensure!(
+        weights
+            .get("flow_lm.transformer.layers.0.linear1.weight")
+            .is_some_and(|t| t.dims() == [4096, 1024])
+            && weights.contains_key("flow_lm.bos_emb"),
+        "Expected English Pocket TTS weights"
+    );
+    let mut tensors = Vec::new();
+    for (name, tensor) in weights {
+        // Keep the codec and small tensors at their original BF16 precision.
+        let ty = if name.starts_with("flow_lm.transformer.layers.")
+            && tensor.rank() == 2
+            && name.ends_with(".weight")
+        {
+            GgmlDType::Q8_0
+        } else {
+            GgmlDType::BF16
+        };
+        tensors.push((name, QTensor::quantize(&tensor, ty)?));
+    }
+    tensors.sort_by(|a, b| a.0.cmp(&b.0));
+    let refs: Vec<_> = tensors.iter().map(|(k, t)| (k.as_str(), t)).collect();
+    let mut file = tempfile::NamedTempFile::new_in(&root)?;
+    {
+        let mut writer = BufWriter::new(&mut file);
+        gguf_file::write(
+            &mut writer,
+            &[(
+                "general.architecture",
+                &gguf_file::Value::String("pocket-tts".into()),
+            )],
+            &refs,
+        )?;
+        writer.flush()?;
+    }
+    file.persist_noclobber(&dest)?;
+    println!("{}", dest.display());
+    Ok(())
+}

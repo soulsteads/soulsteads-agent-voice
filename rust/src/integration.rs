@@ -665,3 +665,57 @@ async fn streaming_voice_choices_and_validation() -> Result<()> {
     }
     Ok(())
 }
+
+#[tokio::test]
+#[ignore = "requires VOICE_TEST_GGUF_CONFIG with local-tts and local-stt model aliases"]
+async fn registered_gguf_round_trip() -> Result<()> {
+    let config: Config = toml::from_str(&fs::read_to_string(std::env::var(
+        "VOICE_TEST_GGUF_CONFIG",
+    )?)?)?;
+    let app = Arc::new(Service::new(config)?);
+    let base = listen(api(app.clone())).await?;
+    let list: Value = app
+        .http
+        .get(format!("{base}/v1/models"))
+        .send()
+        .await?
+        .json()
+        .await?;
+    for id in ["local-tts", "local-stt"] {
+        let model = list["data"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|m| m["id"] == id)
+            .unwrap();
+        assert_eq!(model["format"], "gguf");
+        assert!(model["audio_device"].is_string());
+        assert!(model.get("path").is_none());
+    }
+    let bytes=app.http.post(format!("{base}/v1/audio/speech"))
+        .json(&json!({"input":"The sky is blue and the sun is shining today.","model":"local-tts","response_format":"wav"}))
+        .send().await?.error_for_status()?.bytes().await?;
+    assert!(bytes.starts_with(b"RIFF"));
+    let form = Form::new()
+        .part("file", Part::bytes(bytes.to_vec()).file_name("test.wav"))
+        .text("model", "local-stt")
+        .text("language", "en");
+    let result: Value = app
+        .http
+        .post(format!("{base}/v1/audio/transcriptions"))
+        .multipart(form)
+        .send()
+        .await?
+        .error_for_status()?
+        .json()
+        .await?;
+    assert!(
+        result["text"]
+            .as_str()
+            .unwrap()
+            .to_lowercase()
+            .contains("sun is shining"),
+        "{result}"
+    );
+    Ok(())
+}
