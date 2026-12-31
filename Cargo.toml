@@ -1,5 +1,5 @@
 [workspace]
-members = ["rust", "rust/tokenizer-regex"]
+members = ["rust", "rust/metal", "rust/tokenizer-regex"]
 default-members = ["rust"]
 resolver = "3"
 

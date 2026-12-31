@@ -11,12 +11,14 @@ default = []
 https = ["reqwest/rustls-tls-native-roots"]
 onnx = ["dep:sherpa-onnx", "dep:ort", "dep:ort-sys"]
 shared = ["onnx", "sherpa-onnx/shared"]
-candle-tts = ["dep:any-tts"]
+candle-tts = ["dep:any-tts", "voice-metal?/tts"]
 neutts = ["dep:neutts-mini-1"]
 cuda = ["shared", "ort/cuda"]
 audio-cuda = ["ptts/cuda"]
 candle-cuda = ["candle-core/cuda", "candle-nn/cuda", "any-tts?/cuda"]
 vulkan = ["ptts/vulkan"]
+webgpu = ["xn/webgpu"]
+metal = ["dep:voice-metal"]
 coreml = ["shared", "ort/coreml"]
 livekit = ["sherpa-onnx?/shared", "dep:livekit"]
 
@@ -65,6 +67,10 @@ xn = "=0.2.17"
 # This engine uses Unix memory mapping and provides its own Rust CPU kernels.
 [target.'cfg(unix)'.dependencies]
 qwen-asr = { version = "=0.11.5", default-features = false }
+
+# Keep Apple frameworks out of non-Apple builds, including --all-features.
+[target.'cfg(target_os = "macos")'.dependencies]
+voice-metal = { path = "metal", optional = true }
 
 [dev-dependencies]
 futures-util = "0.3"

@@ -98,7 +98,6 @@ pub fn register(config: &Config, catalog: &mut IndexMap<String, Bundle>) -> Resu
             !name.trim().is_empty() && !catalog.contains_key(name),
             "Invalid or duplicate GGUF ID {name}"
         );
-        spec.device.unwrap_or(config.audio_device).validate()?;
         let layout =
             Layout::inspect(&spec.path).with_context(|| format!("Invalid GGUF model {name}"))?;
         let files: &[&str] = match layout.family {

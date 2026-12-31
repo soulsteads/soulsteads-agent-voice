@@ -29,7 +29,7 @@ pub fn phonon(path: &Path, device: AudioDevice) -> Result<Synth> {
     let root = path.parent().context("Missing Phonon directory")?;
     let layout = crate::gguf::Layout::inspect(path)?;
     ensure!(layout.family == "rust-phonon", "Expected Phonon GGUF");
-    // Vulkan accepts float linears. The xn reader expands quantized GGUF
+    // Vulkan and Metal accept float linears. The xn reader expands quantized GGUF
     // tensors at load time when the requested compute type is F32.
     let quant = match (layout.dtype, device) {
         (GgmlDType::Q8_0, AudioDevice::Cpu | AudioDevice::Cuda) => Quant::Q80,
@@ -40,6 +40,8 @@ pub fn phonon(path: &Path, device: AudioDevice) -> Result<Synth> {
         AudioDevice::Cpu => DeviceKind::Cpu,
         AudioDevice::Vulkan => DeviceKind::Vulkan,
         AudioDevice::Cuda => DeviceKind::Cuda,
+        AudioDevice::Metal => DeviceKind::Metal,
+        AudioDevice::Webgpu => anyhow::bail!("Phonon does not support WebGPU"),
     };
     let ck = Checkpoint::resolve(
         root,
@@ -135,6 +137,10 @@ pub fn pocket(path: &Path, device: AudioDevice) -> Result<Box<dyn Pocket>> {
         Hardware::Vulkan(d) => Ok(Box::new(PocketModel::load(path, &d)?)),
         #[cfg(feature = "audio-cuda")]
         Hardware::Cuda(d) => Ok(Box::new(PocketModel::load(path, &d)?)),
+        #[cfg(feature = "webgpu")]
+        Hardware::Webgpu(d) => Ok(Box::new(PocketModel::load(path, &d)?)),
+        #[cfg(all(feature = "metal", target_os = "macos"))]
+        Hardware::Metal(d) => Ok(Box::new(PocketModel::load(path, &d)?)),
     }
 }
 

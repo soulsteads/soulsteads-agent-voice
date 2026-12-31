@@ -1,0 +1,4 @@
+# macOS on Apple Silicon. Build with --features metal.
+# Add candle-tts for VibeVoice, Qwen3-TTS, OmniVoice and Voxtral.
+audio_device = "metal"
+candle_device = "metal"

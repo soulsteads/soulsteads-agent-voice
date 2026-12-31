@@ -38,7 +38,7 @@ impl Engine {
                 read(dir, name)?,
                 Precision::F32,
             )?))),
-            CandleDevice::Cuda => {
+            CandleDevice::Cuda | CandleDevice::Metal => {
                 let gpu = device.open()?;
                 Self::on_device(read(dir, name)?, gpu)
             }

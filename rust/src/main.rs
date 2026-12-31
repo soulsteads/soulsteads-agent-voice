@@ -1,4 +1,6 @@
 #![cfg_attr(not(feature = "neutts"), forbid(unsafe_code))]
+// wgpu adapter types require deeper Send/Sync trait resolution in Axum.
+#![cfg_attr(feature = "webgpu", recursion_limit = "256")]
 
 mod accelerator;
 mod agents;
@@ -7,6 +9,7 @@ mod audio;
 mod cohere;
 mod docs;
 mod gguf;
+mod hardware;
 mod library;
 mod local_tts;
 mod native;
@@ -59,6 +62,12 @@ struct Args {
 
 #[derive(Subcommand)]
 enum Command {
+    /// List native Rust backends as JSON, optionally exercising each device.
+    Hardware {
+        /// Initialize compiled devices and check a matrix multiplication.
+        #[arg(long)]
+        probe: bool,
+    },
     /// List local speech presets.
     Catalog,
     /// Download and verify one or more presets.
@@ -279,7 +288,9 @@ impl Service {
                 name,
                 Entry {
                     checkpoint: spec.map(|s| s.path.clone()),
-                    device: spec.and_then(|s| s.device).unwrap_or(config.audio_device),
+                    device: config
+                        .audio_device
+                        .for_model(&b.family, spec.and_then(|s| s.device))?,
                     bundle: b,
                     model: Mutex::new(None),
                 },
@@ -487,6 +498,13 @@ async fn main() -> Result<()> {
     };
     let app = Arc::new(Service::new(config)?);
     let addr = match args.command {
+        Some(Command::Hardware { probe }) => {
+            println!(
+                "{}",
+                serde_json::to_string_pretty(&hardware::report(probe))?
+            );
+            return Ok(());
+        }
         Some(Command::Catalog) => {
             for (name, m) in &app.models {
                 println!(

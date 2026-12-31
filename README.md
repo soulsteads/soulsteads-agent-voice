@@ -117,7 +117,7 @@ Use `token_env` for a bearer token environment variable and `voice` for a defaul
 
 ## Local models
 
-The [Rust catalog](assets/rust-models.json) runs on CPU by default. See [native CUDA and Vulkan audio](#native-cuda-and-vulkan-audio) for supported accelerators. Whisper, Wav2Vec2 and Piper use FFai Mercury and Candle. Use the following IDs with `install` and `/v1/audio/transcriptions`. Prefix them with `rust-` in ONNX builds.
+The [Rust catalog](assets/rust-models.json) runs on CPU by default. See [native acceleration on Linux and macOS](#native-acceleration-on-linux-and-macos) for supported accelerators. Whisper, Wav2Vec2 and Piper use FFai Mercury and Candle. Use the following IDs with `install` and `/v1/audio/transcriptions`. Prefix them with `rust-` in ONNX builds.
 
 | Multilingual ASR | English-only ASR | Approximate download per checkpoint |
 | --- | --- | --- |
@@ -263,18 +263,47 @@ cargo run --release --locked --example pocket_gguf -- "$HOME/.cache/agent-voice/
 
 Register the resulting path under `[gguf.pocket-local]` in your TOML. Use `soulsteads-voice --config voice.toml catalog` to check registration. The built-in `pocket-tts` ID continues to use its original Safetensors weights.
 
+### Native acceleration on Linux and macOS
+
+Both systems use CPU by default. Choose a build and set the top-level TOML options before any model sections. The `audio_device` and `candle_device` settings are independent.
+
+| Models | Setting | Linux | macOS on Apple Silicon |
+| --- | --- | --- | --- |
+| Nemotron 3.5 ASR Streaming projections and Pocket TTS | `audio_device` | `cpu`, `cuda`, `vulkan`, `webgpu` | `cpu`, `metal`, `webgpu` |
+| Phonon | `audio_device` | `cpu`, `cuda`, `vulkan` | `cpu`, `metal` |
+| Whisper, including custom directories, and Wav2Vec2 | `candle_device` | `cpu`, `cuda` | `cpu`, `metal` |
+| VibeVoice Realtime, Qwen3-TTS, Voxtral TTS and OmniVoice | `candle_device` with `candle-tts` | `cpu`, `cuda` | `cpu`, `metal` |
+
+**Linux** — [examples/webgpu.toml](examples/webgpu.toml) selects the native wgpu adapter. This runs in the server and requires no browser. A Vulkan compute driver is recommended. Software adapters can be very slow.
+
+```sh
+cargo build --release --locked --features webgpu
+target/release/soulsteads-voice hardware --probe
+target/release/soulsteads-voice --config examples/webgpu.toml serve
+```
+
+**macOS** — Install the Xcode Command Line Tools. Use [examples/metal.toml](examples/metal.toml) to select Apple Metal for both settings. Omit `candle-tts` if you only need Whisper, Wav2Vec2, Pocket TTS, Phonon and Nemotron. Phonon uses BF16 Metal kernels and expands quantized GGUF linears on load.
+
+```sh
+cargo build --release --locked --features metal,candle-tts
+target/release/soulsteads-voice hardware --probe
+target/release/soulsteads-voice --config examples/metal.toml serve
+```
+
+Run `soulsteads-voice hardware` for a JSON list of compiled backends. Adding `--probe` initializes each compiled backend, checks a matrix multiplication and reports the result under `probe.ok`. Check the adapter name for software drivers such as llvmpipe. Probing requires no model downloads. It checks basic compute and readback only. Run a speech round trip to check model memory requirements and kernels.
+
+A `device` inside a `[gguf.name]` section overrides `audio_device`. When the global setting is `webgpu`, Phonon stays on CPU. An explicit WebGPU override for a Phonon checkpoint is rejected. Set `XN_WEBGPU_DEVICE` to select a raw adapter index. The model library and `GET /v1/models` show the effective backend. Drivers initialize on model load or explicit probe.
+
+Whisper uses Mercury on CPU and Candle’s greedy text decoder on CUDA and Metal. These decoders can produce different transcripts. Piper and Qwen3-ASR remain on CPU. Sherpa uses `provider`.
+
 ### Native CUDA and Vulkan audio
 
-Set top-level `audio_device` to `"cpu"` (default), `"cuda"` or `"vulkan"`. It applies to the three Rust engines above, including catalog presets. A `device` inside a `[gguf.name]` section overrides it for that model.
-
-Set top-level `candle_device` to `"cpu"` (default) or `"cuda"` for Whisper (including custom directories), Wav2Vec2, VibeVoice Realtime, Qwen3-TTS, Voxtral TTS and OmniVoice. The four speech synthesis models also require `candle-tts`. The two settings are independent. For example, build with `--features candle-cuda,vulkan` and set the following before any TOML sections.
+Linux builds can combine accelerator features. For example, build with `--features candle-cuda,vulkan` and set
 
 ```toml
 candle_device = "cuda"
 audio_device = "vulkan"
 ```
-
-Whisper uses Mercury on CPU and Candle’s greedy text decoder on CUDA. These decoders can produce different transcripts. Piper and Qwen3-ASR remain on CPU. Sherpa uses `provider`. The model library and `GET /v1/models` report the configured audio device. An explicit GPU selection requires a matching build and a working driver. Device initialization happens when the model loads.
 
 | Build command | Requirements |
 | --- | --- |
@@ -430,6 +459,10 @@ cargo clippy --locked --all-targets -- -D warnings
 # With the native CUDA and Vulkan build dependencies and CUDA libraries
 cargo test --locked --all-features
 # On the corresponding driver and device
+cargo test --locked --features webgpu webgpu_projection -- --ignored
+cargo test --locked --features metal metal_projection -- --ignored
+# On Apple Silicon with Whisper Tiny English, Wav2Vec2 Base 960h and Piper
+cargo test --release --locked --features metal candle_metal_round_trip -- --ignored
 cargo test --locked --features vulkan vulkan_projection -- --ignored
 cargo test --locked --features audio-cuda cuda_projection -- --ignored
 ```

@@ -359,6 +359,16 @@ async fn candle_cuda_round_trip() -> Result<()> {
     Ok(())
 }
 
+#[cfg(all(feature = "metal", target_os = "macos"))]
+#[tokio::test]
+#[ignore = "requires Apple Metal, Whisper Tiny English, Wav2Vec2 Base 960h and Piper"]
+async fn candle_metal_round_trip() -> Result<()> {
+    for id in ["whisper-tiny.en", "wav2vec2-base-960h"] {
+        round_trip_on(id, CandleDevice::Metal).await?;
+    }
+    Ok(())
+}
+
 async fn round_trip(recognizer: &str) -> Result<()> {
     round_trip_on(recognizer, CandleDevice::Cpu).await
 }
