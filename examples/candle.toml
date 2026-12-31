@@ -1,4 +1,7 @@
 # Build with --features candle-tts. Point each directory at local weights.
+# For NVIDIA, build with --features candle-tts,candle-cuda and use "cuda".
+candle_device = "cpu"
+
 [local.qwen3-tts]
 engine = "qwen3-tts"
 directory = "/models/Qwen3-TTS-12Hz-1.7B-CustomVoice"
@@ -12,3 +15,8 @@ directory = "/models/OmniVoice"
 [local.whisper-custom]
 engine = "whisper"
 directory = "/models/whisper-base"
+
+[local.voxtral-tts]
+engine = "voxtral-tts"
+directory = "/models/Voxtral-4B-TTS-2603"
+voice = "neutral_male"

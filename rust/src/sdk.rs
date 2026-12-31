@@ -1,6 +1,5 @@
 //! Operator-provided local checkpoints. Only paths from the startup TOML are used.
 use super::*;
-use ffai_mercury::asr::WhisperCandle;
 
 #[derive(Clone, Deserialize)]
 #[serde(tag = "engine", deny_unknown_fields)]
@@ -10,6 +9,12 @@ pub enum Spec {
     #[cfg(feature = "candle-tts")]
     #[serde(rename = "qwen3-tts")]
     Qwen {
+        directory: PathBuf,
+        voice: Option<String>,
+    },
+    #[cfg(feature = "candle-tts")]
+    #[serde(rename = "voxtral-tts")]
+    Voxtral {
         directory: PathBuf,
         voice: Option<String>,
     },
@@ -29,17 +34,21 @@ pub enum Spec {
 }
 
 enum Loaded {
-    Whisper(Box<WhisperCandle>),
+    Whisper(whisper::Engine),
     #[cfg(feature = "candle-tts")]
     Speech(Box<dyn any_tts::TtsModel>),
 }
 
 pub struct Adapter {
     spec: Spec,
+    device: CandleDevice,
     model: Mutex<Option<Loaded>>,
 }
 
-pub fn registry(specs: &BTreeMap<String, Spec>) -> Result<BTreeMap<String, Adapter>> {
+pub fn registry(
+    specs: &BTreeMap<String, Spec>,
+    device: CandleDevice,
+) -> Result<BTreeMap<String, Adapter>> {
     let mut adapters = BTreeMap::new();
     for (name, spec) in specs {
         ensure!(!name.trim().is_empty(), "Empty local model ID");
@@ -54,6 +63,7 @@ pub fn registry(specs: &BTreeMap<String, Spec>) -> Result<BTreeMap<String, Adapt
             name.clone(),
             Adapter {
                 spec: spec.clone(),
+                device,
                 model: Mutex::default(),
             },
         );
@@ -62,6 +72,13 @@ pub fn registry(specs: &BTreeMap<String, Spec>) -> Result<BTreeMap<String, Adapt
 }
 
 impl Adapter {
+    pub fn device(&self) -> Option<CandleDevice> {
+        #[cfg(feature = "neutts")]
+        if matches!(self.spec, Spec::Neu { .. }) {
+            return None;
+        }
+        Some(self.device)
+    }
     pub fn task(&self) -> &'static str {
         if matches!(self.spec, Spec::Whisper { .. }) {
             "stt"
@@ -82,26 +99,32 @@ impl Adapter {
     fn load(&self) -> Result<Loaded> {
         match &self.spec {
             Spec::Whisper { directory } => {
-                native::load_whisper(directory, "whisper").map(Loaded::Whisper)
+                whisper::Engine::load(directory, "whisper", self.device).map(Loaded::Whisper)
             }
             #[cfg(feature = "candle-tts")]
-            Spec::Omni { directory, .. } | Spec::Qwen { directory, .. } => {
-                use any_tts::{DeviceSelection, ModelType, TtsConfig};
-                let kind = if matches!(self.spec, Spec::Qwen { .. }) {
-                    ModelType::Qwen3Tts
-                } else {
-                    ModelType::OmniVoice
-                };
-                let config = TtsConfig::new(kind)
-                    .with_device(DeviceSelection::Cpu)
-                    .with_model_path(directory.to_string_lossy());
-                Ok(Loaded::Speech(any_tts::load_model(config)?))
+            Spec::Omni { directory, .. } => {
+                self.load_speech(directory, any_tts::ModelType::OmniVoice)
+            }
+            #[cfg(feature = "candle-tts")]
+            Spec::Qwen { directory, .. } => {
+                self.load_speech(directory, any_tts::ModelType::Qwen3Tts)
+            }
+            #[cfg(feature = "candle-tts")]
+            Spec::Voxtral { directory, .. } => {
+                self.load_speech(directory, any_tts::ModelType::Voxtral)
             }
             #[cfg(feature = "neutts")]
             Spec::Neu { .. } => anyhow::bail!("NeuTTS requires a thread-local runtime"),
         }
     }
-    fn run<T>(&self, f: impl FnOnce(&Loaded) -> Result<T>) -> Result<T, Error> {
+    #[cfg(feature = "candle-tts")]
+    fn load_speech(&self, directory: &std::path::Path, kind: any_tts::ModelType) -> Result<Loaded> {
+        let config = any_tts::TtsConfig::new(kind)
+            .with_device(self.device.speech())
+            .with_model_path(directory.to_string_lossy());
+        Ok(Loaded::Speech(any_tts::load_model(config)?))
+    }
+    fn run<T>(&self, f: impl FnOnce(&mut Loaded) -> Result<T>) -> Result<T, Error> {
         let mut guard = self.model.lock().map_err(|_| upstream())?;
         if guard.is_none() {
             *guard = Some(self.load().map_err(|_| {
@@ -111,7 +134,7 @@ impl Adapter {
                 )
             })?);
         }
-        f(guard.as_ref().unwrap()).map_err(|_| {
+        f(guard.as_mut().unwrap()).map_err(|_| {
             Error(
                 StatusCode::INTERNAL_SERVER_ERROR,
                 "Local inference failed".into(),
@@ -128,7 +151,7 @@ impl Adapter {
             return Err(bad("Whisper does not accept prompts"));
         }
         self.run(|model| match model {
-            Loaded::Whisper(m) => native::transcribe(m, pcm, lang),
+            Loaded::Whisper(m) => m.transcribe(pcm, lang),
             #[cfg(feature = "candle-tts")]
             _ => anyhow::bail!("Expected recognizer"),
         })
@@ -178,29 +201,7 @@ impl Adapter {
         }
         #[cfg(feature = "candle-tts")]
         {
-            let mut request = any_tts::SynthesisRequest::new(text).with_speed(speed.into());
-            match &self.spec {
-                Spec::Qwen { voice: default, .. } => {
-                    if speed != 1. {
-                        return Err(bad("Qwen3-TTS requires speed 1"));
-                    }
-                    let speaker = if voice == "default" {
-                        default.as_deref().unwrap_or("Vivian")
-                    } else {
-                        voice
-                    };
-                    request = request.with_voice(speaker);
-                }
-                Spec::Omni { instructions, .. } => {
-                    if voice != "default" {
-                        return Err(bad("OmniVoice requires the default voice"));
-                    }
-                    if let Some(hint) = instructions {
-                        request = request.with_instruct(hint)
-                    }
-                }
-                _ => return Err(bad("Expected speech model")),
-            }
+            let request = self.spec.speech_request(text, voice, speed)?;
             self.run(|model| {
                 let Loaded::Speech(m) = model else {
                     anyhow::bail!("Expected speech model")
@@ -215,4 +216,69 @@ impl Adapter {
             Err(bad("Expected speech model"))
         }
     }
+}
+
+#[cfg(feature = "candle-tts")]
+impl Spec {
+    fn speech_request(
+        &self,
+        text: &str,
+        voice: &str,
+        speed: f32,
+    ) -> Result<any_tts::SynthesisRequest, Error> {
+        // All three backends reject even Some(1.0) as an explicit speed.
+        if speed != 1. {
+            return Err(bad("This speech model requires speed 1"));
+        }
+        let request = any_tts::SynthesisRequest::new(text);
+        match self {
+            Self::Qwen { voice: default, .. } | Self::Voxtral { voice: default, .. } => {
+                let speaker = if voice != "default" {
+                    Some(voice)
+                } else if matches!(self, Self::Qwen { .. }) {
+                    Some(default.as_deref().unwrap_or("Vivian"))
+                } else {
+                    default.as_deref()
+                };
+                Ok(match speaker {
+                    Some(name) => request.with_voice(name),
+                    None => request,
+                })
+            }
+            Self::Omni { instructions, .. } => {
+                if voice != "default" {
+                    return Err(bad("OmniVoice requires the default voice"));
+                }
+                Ok(match instructions {
+                    Some(hint) => request.with_instruct(hint),
+                    None => request,
+                })
+            }
+            _ => Err(bad("Expected speech model")),
+        }
+    }
+}
+
+#[cfg(all(test, feature = "candle-tts"))]
+#[test]
+fn speech_adapters_omit_speed_and_use_configured_voices() -> Result<()> {
+    let config: Config = toml::from_str(include_str!("../../examples/candle.toml"))?;
+    for (name, expected) in [
+        ("qwen3-tts", Some("Vivian")),
+        ("voxtral-tts", Some("neutral_male")),
+        ("omnivoice", None),
+    ] {
+        let spec = &config.local[name];
+        let request = spec.speech_request("hello", "default", 1.).unwrap();
+        assert_eq!(request.voice.as_deref(), expected);
+        assert!(request.speed.is_none());
+        assert!(spec.speech_request("hello", "default", 0.9).is_err());
+        let named = spec.speech_request("hello", "different", 1.);
+        if expected.is_some() {
+            assert_eq!(named.unwrap().voice.as_deref(), Some("different"));
+        } else {
+            assert!(named.is_err());
+        }
+    }
+    Ok(())
 }

@@ -441,5 +441,220 @@
         "size": 11357
       }
     ]
+  },
+  "wav2vec2-base-960h": {
+    "task": "stt",
+    "directory": "rust-wav2vec2-base-960h",
+    "family": "rust-wav2vec2",
+    "title": "Wav2Vec2 Base 960h",
+    "publisher": "Meta",
+    "languages": "English",
+    "archive_size": 377609788,
+    "files": [
+      {
+        "name": "model.safetensors",
+        "url": "https://huggingface.co/facebook/wav2vec2-base-960h/resolve/22aad52d435eb6dbaf354bdad9b0da84ce7d6156/model.safetensors",
+        "sha256": "8aa76ab2243c81747a1f832954586bc566090c83a0ac167df6f31f0fa917d74a",
+        "size": 377607901
+      },
+      {
+        "name": "config.json",
+        "url": "https://huggingface.co/facebook/wav2vec2-base-960h/resolve/22aad52d435eb6dbaf354bdad9b0da84ce7d6156/config.json",
+        "sha256": "d3ec255c063d9f95057b553b19c20135b259875834a4fe9deb218a6be25b4cf3",
+        "size": 1596
+      },
+      {
+        "name": "vocab.json",
+        "url": "https://huggingface.co/facebook/wav2vec2-base-960h/resolve/22aad52d435eb6dbaf354bdad9b0da84ce7d6156/vocab.json",
+        "sha256": "19727f8944fe6459fc3f240ae2c198395b740f6a029bd23e06656266b83bcf64",
+        "size": 291
+      }
+    ],
+    "language_hints": [
+      "en"
+    ]
+  },
+  "whisper-base.en": {
+    "task": "stt",
+    "directory": "rust-whisper-base.en",
+    "family": "rust-whisper",
+    "title": "Whisper Base.en",
+    "publisher": "OpenAI",
+    "languages": "English",
+    "archive_size": 292809504,
+    "files": [
+      {
+        "name": "model.safetensors",
+        "url": "https://huggingface.co/openai/whisper-base.en/resolve/911407f4214e0e1d82085af863093ec0b66f9cd6/model.safetensors",
+        "sha256": "d4dd5542fd6a1d35639e21384238f3bfe6c557c849d392b5905d33ee29e71db5",
+        "size": 290401888
+      },
+      {
+        "name": "config.json",
+        "url": "https://huggingface.co/openai/whisper-base.en/resolve/911407f4214e0e1d82085af863093ec0b66f9cd6/config.json",
+        "sha256": "160c1df40a60d4ef5a6014d536fd845c33aabfd1f318458ac7f87cfe91ebbe76",
+        "size": 1937
+      },
+      {
+        "name": "tokenizer.json",
+        "url": "https://huggingface.co/openai/whisper-base.en/resolve/911407f4214e0e1d82085af863093ec0b66f9cd6/tokenizer.json",
+        "sha256": "5eb60cec1e77aeeb6869a2bb5a8e01a84c3fe5d072d75369343021fe6f5310d0",
+        "size": 2405679
+      }
+    ],
+    "language_hints": [
+      "en"
+    ]
+  },
+  "whisper-small": {
+    "task": "stt",
+    "directory": "rust-whisper-small",
+    "family": "rust-whisper",
+    "title": "Whisper Small",
+    "publisher": "OpenAI",
+    "languages": "Multilingual",
+    "archive_size": 969477513,
+    "files": [
+      {
+        "name": "model.safetensors",
+        "url": "https://huggingface.co/openai/whisper-small/resolve/973afd24965f72e36ca33b3055d56a652f456b4d/model.safetensors",
+        "sha256": "1d7734884874f1a1513ed9aa760a4f8e97aaa02fd6d93a3a85d27b2ae9ca596b",
+        "size": 966995080
+      },
+      {
+        "name": "config.json",
+        "url": "https://huggingface.co/openai/whisper-small/resolve/973afd24965f72e36ca33b3055d56a652f456b4d/config.json",
+        "sha256": "e6a2b489da1b5aed65a8eb8d1e7466fa867ad5643a8bc138ba708bd56b2875c4",
+        "size": 1967
+      },
+      {
+        "name": "tokenizer.json",
+        "url": "https://huggingface.co/openai/whisper-small/resolve/973afd24965f72e36ca33b3055d56a652f456b4d/tokenizer.json",
+        "sha256": "27fc476bfe7f17299480be2273fc0608e4d5a99aba2ab5dec5374b4482d1a566",
+        "size": 2480466
+      }
+    ]
+  },
+  "whisper-small.en": {
+    "task": "stt",
+    "directory": "rust-whisper-small.en",
+    "family": "rust-whisper",
+    "title": "Whisper Small.en",
+    "publisher": "OpenAI",
+    "languages": "English",
+    "archive_size": 969399630,
+    "files": [
+      {
+        "name": "model.safetensors",
+        "url": "https://huggingface.co/openai/whisper-small.en/resolve/e8727524f962ee844a7319d92be39ac1bd25655a/model.safetensors",
+        "sha256": "6014ac49b506df900f66f4aca6b0801eed7245594ace97bcaf73e0ae5b863066",
+        "size": 966992008
+      },
+      {
+        "name": "config.json",
+        "url": "https://huggingface.co/openai/whisper-small.en/resolve/e8727524f962ee844a7319d92be39ac1bd25655a/config.json",
+        "sha256": "3441094addfb2a31ef62ea117e95bd6e437bbad8e93d3697fe420a4a6d3603a5",
+        "size": 1943
+      },
+      {
+        "name": "tokenizer.json",
+        "url": "https://huggingface.co/openai/whisper-small.en/resolve/e8727524f962ee844a7319d92be39ac1bd25655a/tokenizer.json",
+        "sha256": "5eb60cec1e77aeeb6869a2bb5a8e01a84c3fe5d072d75369343021fe6f5310d0",
+        "size": 2405679
+      }
+    ],
+    "language_hints": [
+      "en"
+    ]
+  },
+  "whisper-medium": {
+    "task": "stt",
+    "directory": "rust-whisper-medium",
+    "family": "rust-whisper",
+    "title": "Whisper Medium",
+    "publisher": "OpenAI",
+    "languages": "Multilingual",
+    "archive_size": 3058026761,
+    "files": [
+      {
+        "name": "model.safetensors",
+        "url": "https://huggingface.co/openai/whisper-medium/resolve/abdf7c39ab9d0397620ccaea8974cc764cd0953e/model.safetensors",
+        "sha256": "62f73550fa6db24b0c6f6c5962bd0dae80fa644e93cde9cd9c3792971b47fd28",
+        "size": 3055544304
+      },
+      {
+        "name": "config.json",
+        "url": "https://huggingface.co/openai/whisper-medium/resolve/abdf7c39ab9d0397620ccaea8974cc764cd0953e/config.json",
+        "sha256": "18706810eb740d1dc54d1db181358d5f8578600d0f449e51dfd4798c0223a1f5",
+        "size": 1991
+      },
+      {
+        "name": "tokenizer.json",
+        "url": "https://huggingface.co/openai/whisper-medium/resolve/abdf7c39ab9d0397620ccaea8974cc764cd0953e/tokenizer.json",
+        "sha256": "27fc476bfe7f17299480be2273fc0608e4d5a99aba2ab5dec5374b4482d1a566",
+        "size": 2480466
+      }
+    ]
+  },
+  "whisper-medium.en": {
+    "task": "stt",
+    "directory": "rust-whisper-medium.en",
+    "family": "rust-whisper",
+    "title": "Whisper Medium.en",
+    "publisher": "OpenAI",
+    "languages": "English",
+    "archive_size": 3057947832,
+    "files": [
+      {
+        "name": "model.safetensors",
+        "url": "https://huggingface.co/openai/whisper-medium.en/resolve/2e98eb6279edf5095af0c8dedb36bdec0acd172b/model.safetensors",
+        "sha256": "8f731340f569588236c21f794c33e83b7cc5a297511d2bdc30117ea969004311",
+        "size": 3055540208
+      },
+      {
+        "name": "config.json",
+        "url": "https://huggingface.co/openai/whisper-medium.en/resolve/2e98eb6279edf5095af0c8dedb36bdec0acd172b/config.json",
+        "sha256": "4601bc6340054a7573f10765e785177bab1545d9c83c4f238f7d72fc08b07add",
+        "size": 1945
+      },
+      {
+        "name": "tokenizer.json",
+        "url": "https://huggingface.co/openai/whisper-medium.en/resolve/2e98eb6279edf5095af0c8dedb36bdec0acd172b/tokenizer.json",
+        "sha256": "5eb60cec1e77aeeb6869a2bb5a8e01a84c3fe5d072d75369343021fe6f5310d0",
+        "size": 2405679
+      }
+    ],
+    "language_hints": [
+      "en"
+    ]
+  },
+  "whisper-large-v3": {
+    "task": "stt",
+    "directory": "rust-whisper-large-v3",
+    "family": "rust-whisper",
+    "title": "Whisper Large V3",
+    "publisher": "OpenAI",
+    "languages": "Multilingual",
+    "archive_size": 3089612865,
+    "files": [
+      {
+        "name": "model.safetensors",
+        "url": "https://huggingface.co/openai/whisper-large-v3/resolve/06f233fe06e710322aca913c1bc4249a0d71fce1/model.safetensors",
+        "sha256": "a8e94b85976e5864ba3e9525c7e6c83b2a1eca42d4b797a0c7c24d778e40fd95",
+        "size": 3087130976
+      },
+      {
+        "name": "config.json",
+        "url": "https://huggingface.co/openai/whisper-large-v3/resolve/06f233fe06e710322aca913c1bc4249a0d71fce1/config.json",
+        "sha256": "ad0e8d1e46f4d01f7861a21509e5d0f977d6cc1f367a370603c92541d819807b",
+        "size": 1272
+      },
+      {
+        "name": "tokenizer.json",
+        "url": "https://huggingface.co/openai/whisper-large-v3/resolve/06f233fe06e710322aca913c1bc4249a0d71fce1/tokenizer.json",
+        "sha256": "6d8cbd7cd0d8d5815e478dac67b85a26bbe77c1f5e0c6d76d1ce2abc0e5f21ca",
+        "size": 2480617
+      }
+    ]
   }
 }

@@ -15,17 +15,20 @@ candle-tts = ["dep:any-tts"]
 neutts = ["dep:neutts-mini-1"]
 cuda = ["shared", "ort/cuda"]
 audio-cuda = ["ptts/cuda"]
+candle-cuda = ["candle-core/cuda", "candle-nn/cuda", "any-tts?/cuda"]
 vulkan = ["ptts/vulkan"]
 coreml = ["shared", "ort/coreml"]
 livekit = ["sherpa-onnx?/shared", "dep:livekit"]
 
 [dependencies]
-any-tts = { version = "=0.2.0", optional = true, default-features = false, features = ["qwen3-tts", "omnivoice", "vibevoice"] }
+any-tts = { version = "=0.2.0", optional = true, default-features = false, features = ["qwen3-tts", "omnivoice", "vibevoice", "voxtral"] }
 anyhow = "1"
 axum = { version = "0.8", features = ["multipart", "ws"] }
 base64 = "0.22"
 bzip2 = "0.6"
 candle-core = "0.11.1"
+candle-nn = "0.11.1"
+candle-transformers = "0.11.1"
 clap = { version = "4", features = ["derive"] }
 earshot = "=0.1.0"
 ffai-core = "0.9.3"

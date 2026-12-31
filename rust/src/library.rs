@@ -164,14 +164,14 @@ async fn list(State(app): State<App>) -> Json<Value> {
             "rust-phonon" | "rust-pocket" => "Rust · ptts",
             "rust-nemotron" => "Rust · FastConformer RNN-T",
             "rust-qwen3-asr" => "Rust · Qwen ASR",
-            "rust-vibevoice" | "rust-piper" | "rust-whisper" => "Rust · Candle",
+            "rust-vibevoice" | "rust-piper" | "rust-whisper" | "rust-wav2vec2" => "Rust · Candle",
             _ => "Sherpa ONNX",
         };
         models.push(json!({
             "id":id, "title":b.title, "aliases":aliases, "publisher":b.publisher,
             "languages":b.languages, "task":b.task, "size":b.archive_size,
             "configured":m.checkpoint.is_some(), "format":m.is_gguf().then_some("gguf"),
-            "audio_device":m.supports_device().then_some(m.device),
+            "audio_device":m.compute_device(&app.config),
             "installed":app.installed(m), "hints":b.language_hints, "voices":voices, "streaming_pcm":streaming.is_some(),
             "downloadable":m.checkpoint.is_none() && cfg!(feature="https"), "loaded":loaded, "runtime":runtime,
             "sha256":b.sha256, "sources":m.checkpoint.is_none().then(||b.sources()),
@@ -180,7 +180,7 @@ async fn list(State(app): State<App>) -> Json<Value> {
     }
 
     for (id, m) in &app.adapters {
-        models.push(json!({"id":id,"title":id,"publisher":"Local","task":m.task(),"installed":true,"configured":true,"loaded":m.loaded()}));
+        models.push(json!({"id":id,"title":id,"publisher":"Local","audio_device":m.device(),"task":m.task(),"installed":true,"configured":true,"loaded":m.loaded()}));
     }
     for (id, m) in &app.config.servers {
         models.push(json!({"id":id,"title":id,"publisher":"Server","task":m.task,"configured":true,"installed":true}));

@@ -57,6 +57,53 @@ fn config_examples_and_model_boundaries() -> Result<()> {
 }
 
 #[tokio::test]
+async fn candle_presets_report_device_and_reject_unsupported_language() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let config = Config {
+        model_dir: dir.path().into(),
+        candle_device: if cfg!(feature = "candle-cuda") {
+            CandleDevice::Cuda
+        } else {
+            CandleDevice::Cpu
+        },
+        ..Default::default()
+    };
+    let device = json!(config.candle_device);
+    let app = Arc::new(Service::new(config)?);
+    let prefix = if cfg!(feature = "onnx") { "rust-" } else { "" };
+    let id = format!("{prefix}wav2vec2-base-960h");
+    fs::create_dir(dir.path().join(&app.models[&id].bundle.directory))?;
+    let base = listen(api(app.clone())).await?;
+    for (path, key) in [("/v1/models", "data"), ("/api/library", "models")] {
+        let list: Value = app
+            .http
+            .get(format!("{base}{path}"))
+            .send()
+            .await?
+            .error_for_status()?
+            .json()
+            .await?;
+        let model = list[key]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|m| m["id"] == id)
+            .unwrap();
+        assert_eq!(model["audio_device"], device);
+    }
+    let status = app
+        .http
+        .post(format!("{base}/v1/audio/transcriptions"))
+        .multipart(clip().text("model", id.clone()).text("language", "fr"))
+        .send()
+        .await?
+        .status();
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert!(app.models[&id].model.lock().unwrap().is_none());
+    Ok(())
+}
+
+#[tokio::test]
 async fn library_selection_guards_persistence_and_router_export() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let make = || {
@@ -296,9 +343,32 @@ async fn qwen_audio_round_trip() -> Result<()> {
     round_trip("qwen3-asr").await
 }
 
+#[tokio::test]
+#[ignore = "requires installed Wav2Vec2 Base 960h and Piper weights"]
+async fn wav2vec_audio_round_trip() -> Result<()> {
+    round_trip("wav2vec2-base-960h").await
+}
+
+#[cfg(feature = "candle-cuda")]
+#[tokio::test]
+#[ignore = "requires CUDA, Whisper Tiny English, Wav2Vec2 Base 960h and Piper"]
+async fn candle_cuda_round_trip() -> Result<()> {
+    for id in ["whisper-tiny.en", "wav2vec2-base-960h"] {
+        round_trip_on(id, CandleDevice::Cuda).await?;
+    }
+    Ok(())
+}
+
 async fn round_trip(recognizer: &str) -> Result<()> {
+    round_trip_on(recognizer, CandleDevice::Cpu).await
+}
+
+async fn round_trip_on(recognizer: &str, candle_device: CandleDevice) -> Result<()> {
     let prefix = if cfg!(feature = "onnx") { "rust-" } else { "" };
-    let mut config = Config::default();
+    let mut config = Config {
+        candle_device,
+        ..Default::default()
+    };
     if let Some(dir) = std::env::var_os("VOICE_TEST_MODEL_DIR") {
         config.model_dir = dir.into();
     }

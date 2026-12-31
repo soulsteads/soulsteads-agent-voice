@@ -109,6 +109,39 @@ impl Matrix {
     }
 }
 
+/// Separate from the xn device so Vulkan and Candle models can coexist.
+#[derive(Clone, Copy, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum CandleDevice {
+    #[default]
+    Cpu,
+    Cuda,
+}
+
+impl CandleDevice {
+    pub fn validate(self) -> Result<()> {
+        ensure!(
+            self != Self::Cuda || cfg!(feature = "candle-cuda"),
+            "Candle CUDA requires --features candle-cuda"
+        );
+        Ok(())
+    }
+    pub fn open(self) -> Result<candle_core::Device> {
+        self.validate()?;
+        match self {
+            Self::Cpu => Ok(candle_core::Device::Cpu),
+            Self::Cuda => Ok(candle_core::Device::new_cuda(0)?),
+        }
+    }
+    #[cfg(feature = "candle-tts")]
+    pub fn speech(self) -> any_tts::DeviceSelection {
+        match self {
+            Self::Cpu => any_tts::DeviceSelection::Cpu,
+            Self::Cuda => any_tts::DeviceSelection::Cuda(0),
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -144,6 +177,12 @@ mod tests {
             AudioDevice::Vulkan.validate().is_ok(),
             cfg!(feature = "vulkan")
         );
+        assert_eq!(
+            CandleDevice::Cuda.validate().is_ok(),
+            cfg!(feature = "candle-cuda")
+        );
+        assert!(CandleDevice::default().open().unwrap().is_cpu());
+        assert!(toml::from_str::<crate::Config>("candle_device='vulkan'").is_err());
         assert!(toml::from_str::<crate::Config>("audio_device='unknown'").is_err());
     }
 

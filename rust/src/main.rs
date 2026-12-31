@@ -21,8 +21,10 @@ mod sdk;
 mod streaming;
 mod synthesis;
 mod vad;
+mod wav2vec;
+mod whisper;
 
-use accelerator::AudioDevice;
+use accelerator::{AudioDevice, CandleDevice};
 use anyhow::{Result, ensure};
 use axum::{
     Json, Router,
@@ -107,6 +109,7 @@ struct Config {
     model_dir: PathBuf,
     provider: String,
     audio_device: AudioDevice,
+    candle_device: CandleDevice,
     gguf: BTreeMap<String, gguf::Spec>,
     openai: OpenAISettings,
     threads: i32,
@@ -123,6 +126,7 @@ impl Default for Config {
                 .join(".cache/agent-voice"),
             provider: "cpu".into(),
             audio_device: Default::default(),
+            candle_device: Default::default(),
             gguf: Default::default(),
             openai: OpenAISettings::default(),
             threads: 2,
@@ -214,6 +218,7 @@ impl Service {
             "Invalid threads/provider"
         );
         let mut bundles = native::catalog()?;
+        config.candle_device.validate()?;
         gguf::register(&config, &mut bundles)?;
         ensure!(
             config.provider == "cpu" || cfg!(feature = "onnx"),
@@ -240,7 +245,7 @@ impl Service {
         for agent in config.agents.values() {
             agent.validate()?;
         }
-        let adapters = sdk::registry(&config.local)?;
+        let adapters = sdk::registry(&config.local, config.candle_device)?;
         for name in adapters.keys() {
             ensure!(
                 !bundles.contains_key(name)
@@ -258,7 +263,7 @@ impl Service {
                     .split_whitespace()
                     .map(String::from)
                     .collect();
-                if name.ends_with("whisper-large-v3-turbo") {
+                if name.ends_with("whisper-large-v3-turbo") || name.ends_with("whisper-large-v3") {
                     b.language_hints.push("yue".into());
                 }
             }
@@ -405,8 +410,8 @@ async fn models(State(app): State<App>) -> Json<Value> {
             "id": name, "task": entry.bundle.task,
             "object": "model", "owned_by": "local", "created": 0
         });
-        if entry.supports_device() {
-            item["audio_device"] = json!(entry.device);
+        if let Some(device) = entry.compute_device(&app.config) {
+            item["audio_device"] = device;
         }
         if entry.is_gguf() {
             item["format"] = json!("gguf");
@@ -433,7 +438,7 @@ async fn models(State(app): State<App>) -> Json<Value> {
     }
 
     for (name, adapter) in &app.adapters {
-        data.push(json!({"id":name,"object":"model","task":adapter.task(),"created":0,"owned_by":"local"}));
+        data.push(json!({"id":name,"object":"model","audio_device":adapter.device(),"task":adapter.task(),"created":0,"owned_by":"local"}));
     }
     for (name, server) in &app.config.servers {
         data.push(json!({"id":name,"object":"model","task":server.task,"created":0,"owned_by":"configured"}));
@@ -567,7 +572,29 @@ mod tests {
         }
         assert_eq!(service.config.openai.voices["alloy"], "0");
         let hints = |key: &str| &service.models[key].bundle.language_hints;
-        assert_eq!(hints("whisper-tiny.en"), &["en"]);
+        let prefix = if cfg!(feature = "onnx") { "rust-" } else { "" };
+        for id in [
+            "wav2vec2-base-960h",
+            "whisper-tiny.en",
+            "whisper-base.en",
+            "whisper-small.en",
+            "whisper-medium.en",
+        ] {
+            let key = format!("{prefix}{id}");
+            assert_eq!(hints(&key), &["en"]);
+            assert_eq!(
+                service.models[&key].compute_device(&service.config),
+                Some(json!("cpu"))
+            );
+        }
+        for id in ["whisper-small", "whisper-medium", "whisper-large-v3"] {
+            let langs = hints(&format!("{prefix}{id}"));
+            assert!(langs.iter().any(|lang| lang == "pt"));
+            assert_eq!(
+                langs.iter().any(|lang| lang == "yue"),
+                id == "whisper-large-v3"
+            );
+        }
         assert!(hints("whisper-base").iter().any(|lang| lang == "pt"));
         assert!(!hints("whisper-tiny").iter().any(|lang| lang == "yue"));
         assert!(

@@ -1,6 +1,6 @@
 # Soulsteads Voice
 
-`soulsteads-voice` runs local speech recognition, speech synthesis, voice detection and interruptible ACP or A2A conversations in Rust. The default CPU build uses Candle for Whisper, Piper and Nemotron 3.5 ASR Streaming 0.6B, plus Phonon, Pocket TTS and, on Unix, Qwen3-ASR. It decodes, mixes, resamples and encodes audio in process. The model library and OpenAI-compatible HTTP and WebSocket routes share one listener.
+`soulsteads-voice` runs local speech recognition, speech synthesis, voice detection and interruptible ACP or A2A conversations in Rust. The default CPU build uses Candle for Whisper, Wav2Vec2, Piper and Nemotron 3.5 ASR Streaming 0.6B, plus Phonon, Pocket TTS and, on Unix, Qwen3-ASR. It decodes, mixes, resamples and encodes audio in process. The model library and OpenAI-compatible HTTP and WebSocket routes share one listener.
 
 **Keep this unauthenticated service on a trusted machine.** Anyone with API access can invoke configured agents. Use authentication, origin controls, TLS and request limits before exposing inference. Keep the library and `/api/` management routes private.
 
@@ -41,7 +41,7 @@ Open **[http://127.0.0.1:8765](http://127.0.0.1:8765)** on the server machine. T
 2. Choose **Use model** or switch the active pair at the top. Selecting a model name shows its API ID, runtime support and file checksums. **Unload from memory** releases an idle model in the running process. Files stay installed and reload on the next request.
 3. In **Playground**, generate and play speech or upload an audio file for transcription. Choose an optional [agent](#talk-to-soulsteads-harness) to hear a spoken reply.
 
-The default catalog includes four Whisper checkpoints, NVIDIA Nemotron 3.5 ASR Streaming 0.6B, Piper, Phonon, Pocket TTS and, on Unix, Qwen3-ASR 0.6B. The optional ONNX build adds 26 ASR and 22 TTS presets. Additional configured adapters appear alongside them. Review server destinations before selecting one, since it will receive your audio or text. The library does not test adapter readiness or install external GPU runtimes.
+The default catalog includes ten Whisper checkpoints, English Wav2Vec2 Base 960h, NVIDIA Nemotron 3.5 ASR Streaming 0.6B, Piper, Phonon, Pocket TTS and, on Unix, Qwen3-ASR 0.6B. The optional ONNX build adds 26 ASR and 22 TTS presets. Additional configured adapters appear alongside them. Review server destinations before selecting one, since it will receive your audio or text. The library does not test adapter readiness or install external GPU runtimes.
 
 ### How switching works
 
@@ -117,9 +117,36 @@ Use `token_env` for a bearer token environment variable and `voice` for a defaul
 
 ## Local models
 
-The [Rust catalog](assets/rust-models.json) runs on CPU by default. See [native CUDA and Vulkan audio](#native-cuda-and-vulkan-audio) for supported accelerators. Whisper and Piper use FFai Mercury and Candle. `whisper-tiny.en` is English-only. `whisper-tiny`, `whisper-base` and `whisper-large-v3-turbo` are multilingual. These use the original OpenAI Safetensors checkpoints. `piper` reads Lessac's VITS weights directly from the ONNX file with a Rust reader and uses CMUdict for pronunciation. The ONNX file is a weight container. No native runtime is loaded for this implementation. Models are lazy-loaded and remain resident until unloaded. Check each model's license before deployment or redistribution.
+The [Rust catalog](assets/rust-models.json) runs on CPU by default. See [native CUDA and Vulkan audio](#native-cuda-and-vulkan-audio) for supported accelerators. Whisper, Wav2Vec2 and Piper use FFai Mercury and Candle. Use the following IDs with `install` and `/v1/audio/transcriptions`. Prefix them with `rust-` in ONNX builds.
+
+| Multilingual ASR | English-only ASR | Approximate download per checkpoint |
+| --- | --- | --- |
+| `whisper-tiny` | `whisper-tiny.en` | 154 MB |
+| `whisper-base` | `whisper-base.en` | 293 MB |
+| `whisper-small` | `whisper-small.en` | 969 MB |
+| `whisper-medium` | `whisper-medium.en` | 3.06 GB |
+| `whisper-large-v3` | — | 3.09 GB |
+| `whisper-large-v3-turbo` | — | 1.62 GB |
+| — | [`wav2vec2-base-960h`](https://huggingface.co/facebook/wav2vec2-base-960h) | 378 MB |
+
+Whisper uses OpenAI Safetensors weights. Both large-v3 variants accept the Cantonese hint `yue`. Meta's Wav2Vec2 Base 960h uses greedy CTC decoding with overlapping audio windows. Expect uppercase English without automatic punctuation or word correction. Omit `language` or send `en` for English-only checkpoints.
+
+`piper` reads Lessac's VITS weights directly from the ONNX file with a Rust reader and uses CMUdict for pronunciation. The ONNX file is a weight container. No native runtime is loaded for this implementation. Models are lazy-loaded and remain resident until unloaded. Check each model's license before deployment or redistribution.
 
 On Unix, `qwen3-asr` uses the Qwen3-ASR 0.6B BF16 checkpoint (1.88 GB) with Rust CPU kernels and memory-mapped weights. BLAS and vDSP are disabled. The scalar fallback on x86 can be much slower than real time. First use can create a roughly 573 MiB decoder cache alongside the checkpoint. Set `QWEN_ASR_SIDECAR=0` to disable that cache. Use `rust-qwen3-asr` for this implementation when the ONNX feature is enabled. Omit the language to detect it automatically or pass a supported code such as `en`, `zh` or `yue`. Language selection and decoding state are per request. The `threads` setting applies to Qwen and Sherpa. Use `RAYON_NUM_THREADS` to limit Candle CPU parallelism.
+
+### Local speech checkpoints
+
+Build with `--features candle-tts` and adapt [examples/candle.toml](examples/candle.toml) to the checkpoint directories on this machine. Remove any unused sections. The Qwen3-TTS, OmniVoice and Voxtral adapters accept the default speed of 1. Use a named speaker for Qwen3-TTS and Voxtral. For OmniVoice, omit the speaker and optionally configure `instructions`.
+
+For [Mistral Voxtral 4B TTS](https://huggingface.co/mistralai/Voxtral-4B-TTS-2603), keep `params.json`, `tekken.json`, `consolidated.safetensors` and the complete `voice_embedding/` directory together. The Rust adapter uses preset voices. With the example configuration and server running, try
+
+```sh
+curl -fsS http://127.0.0.1:8765/v1/audio/speech \
+  -H 'Content-Type: application/json' \
+  -d '{"model":"voxtral-tts","voice":"neutral_male","input":"The microphone is ready.","response_format":"wav"}' \
+  -o voice.wav
+```
 
 ### Streaming speech on CPU
 
@@ -238,12 +265,23 @@ Register the resulting path under `[gguf.pocket-local]` in your TOML. Use `souls
 
 ### Native CUDA and Vulkan audio
 
-Set top-level `audio_device` to `"cpu"` (default), `"cuda"` or `"vulkan"`. It applies to the three Rust engines above, including catalog presets. A `device` inside a `[gguf.name]` section overrides it for that model. Other engines retain their own providers. The model library and `GET /v1/models` report the configured audio device. An explicit GPU selection requires a matching build and a working driver. Device initialization happens when the model loads.
+Set top-level `audio_device` to `"cpu"` (default), `"cuda"` or `"vulkan"`. It applies to the three Rust engines above, including catalog presets. A `device` inside a `[gguf.name]` section overrides it for that model.
+
+Set top-level `candle_device` to `"cpu"` (default) or `"cuda"` for Whisper (including custom directories), Wav2Vec2, VibeVoice Realtime, Qwen3-TTS, Voxtral TTS and OmniVoice. The four speech synthesis models also require `candle-tts`. The two settings are independent. For example, build with `--features candle-cuda,vulkan` and set the following before any TOML sections.
+
+```toml
+candle_device = "cuda"
+audio_device = "vulkan"
+```
+
+Whisper uses Mercury on CPU and Candle’s greedy text decoder on CUDA. These decoders can produce different transcripts. Piper and Qwen3-ASR remain on CPU. Sherpa uses `provider`. The model library and `GET /v1/models` report the configured audio device. An explicit GPU selection requires a matching build and a working driver. Device initialization happens when the model loads.
 
 | Build command | Requirements |
 | --- | --- |
 | `cargo build --locked --release --features vulkan` | Vulkan SDK with `glslc` on PATH at build time, Vulkan loader and a compute driver at runtime |
 | `cargo build --locked --release --features audio-cuda` | NVIDIA CUDA Toolkit with `nvcc`, CUDA driver, cuBLAS and cuRAND. Use an Ampere or newer GPU for Phonon BF16. Set `CUDA_COMPUTE_CAP=80` for a build targeting SM 8.0 without a visible GPU. |
+| `cargo build --locked --release --features candle-cuda` | NVIDIA CUDA Toolkit with `nvcc`, CUDA driver, CUDA runtime, cuBLAS and cuRAND. Whisper and Wav2Vec2 run in FP32. Plan for additional RAM and VRAM beyond the download size. |
+| `cargo build --locked --release --features candle-cuda,candle-tts` | Same toolkit, plus a BF16-capable GPU for speech synthesis. |
 | `cargo build --locked --release --features audio-cuda,vulkan` | Both toolchains. Select the device through TOML. |
 
 Add `https` to the feature list for in-app downloads. Vulkan uses the first preferred compute device and may select a software driver. Set `XN_VULKAN_DEVICE` to choose a different device index. CUDA uses device zero after `CUDA_VISIBLE_DEVICES` filtering. Accelerator memory usage can exceed the GGUF file size. Nemotron's FP32 weights alone require several GB. Measure latency on the deployment machine, especially for small batches that transfer intermediate results between host and device.
@@ -261,7 +299,7 @@ The embedded interpreter and `python-sdks` feature have been removed. Legacy sec
 | Former adapter | Rust configuration |
 | --- | --- |
 | `[whisper]` | Use a built-in Whisper ID or `[local.name]` with `engine = "whisper"` and a local `directory` containing `model.safetensors`, `tokenizer.json` and `config.json`. CTranslate2 weights and prompt settings require a different backend. |
-| `[qwen_tts]`, MLX OmniVoice | Build with `--features candle-tts` and edit [the local checkpoints example](examples/candle.toml). This uses CPU Candle with compatible upstream checkpoint files. The optional tokenizer training dependency uses a C++ build step. MLX quantized weights are not interchangeable. |
+| `[qwen_tts]`, MLX OmniVoice | Build with `--features candle-tts` and edit [the local checkpoints example](examples/candle.toml). Use compatible upstream checkpoint files and select CPU or CUDA with `candle_device`. The optional tokenizer training dependency uses a C++ build step. MLX quantized weights are not interchangeable. |
 | `neutts = true` | Build with `--features neutts` and edit [the NeuTTS configuration](examples/neutts.toml). This integration loads the operator-provided native 2.0.1 runtime, voice data and model. Use only trusted, verified vendor binaries. |
 | Other `[mlx]` models | [Explicit local server mappings](examples/apple.toml) cover Fish Drama 3, Breeze 2, Ming, Fish S2 Pro, Phonon and other specialist voices. These require a separately running compatible server. Configure its own model-specific generation options there. |
 | CUDA services | [NVIDIA example](examples/nvidia.toml) shows local Whisper Turbo and separately served Qwen3-TTS and Nemotron 3.5 Transcribe 30B. The latter uses WAV input at `/v1/chat/completions`. |
@@ -372,6 +410,11 @@ cargo fmt --all -- --check
 cargo test --workspace --locked
 # After installing whisper-tiny.en and piper in the default cache
 cargo test --release --locked local_audio_round_trip -- --ignored
+cargo test --release --locked explicit_device_round_trip -- --ignored
+# Also install wav2vec2-base-960h for these checks
+cargo test --release --locked wav2vec_audio_round_trip -- --ignored
+# On an NVIDIA GPU with the CUDA toolkit
+cargo test --release --locked --features candle-cuda candle_cuda_round_trip -- --ignored
 # On Unix with qwen3-asr and piper installed
 cargo test --release --locked qwen_audio_round_trip -- --ignored
 # With whisper-tiny.en, phonon-31m-en and pocket-tts installed

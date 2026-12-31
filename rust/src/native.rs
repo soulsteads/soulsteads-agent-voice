@@ -1,19 +1,11 @@
-//! Candle runs Whisper and VITS directly on CPU. The optional Sherpa backend
+//! Rust speech engines and model catalog. The optional Sherpa backend
 //! keeps existing model directories and never substitutes a different engine.
 use crate::{Bundle, Config, Error, bad};
 use anyhow::{Result, bail, ensure};
-use ffai_core::{
-    engine::{AsrEngine, AsrOptions},
-    types::AudioBuffer,
-};
-use ffai_mercury::{
-    asr::{WhisperCandle, model::WhisperBytes, text_decoder::Precision},
-    tts::{chunk, lexicon::Lexicon, phonemize::Phonemizer, vits::Vits},
-};
+use ffai_mercury::tts::{chunk, lexicon::Lexicon, phonemize::Phonemizer, vits::Vits};
 use indexmap::IndexMap;
 use std::{
     collections::BTreeMap,
-    fs,
     path::{Path, PathBuf},
     sync::Mutex,
 };
@@ -56,7 +48,8 @@ pub enum Model {
     Phonon(ptts::synth::Synth),
     Pocket(Box<dyn crate::local_tts::Pocket>),
     Nemotron(std::sync::Arc<crate::nemotron::Engine>),
-    Whisper(Box<WhisperCandle>),
+    Whisper(crate::whisper::Engine),
+    Wav2Vec(Box<crate::wav2vec::Engine>),
     #[cfg(unix)]
     Qwen(std::sync::Arc<qwen_asr::context::QwenModel>),
     Piper(Box<(Vits, Phonemizer)>),
@@ -65,11 +58,14 @@ pub enum Model {
 }
 
 impl Entry {
-    pub fn supports_device(&self) -> bool {
-        matches!(
-            self.bundle.family.as_str(),
-            "rust-phonon" | "rust-nemotron" | "rust-pocket"
-        )
+    pub fn compute_device(&self, config: &Config) -> Option<serde_json::Value> {
+        match self.bundle.family.as_str() {
+            "rust-phonon" | "rust-nemotron" | "rust-pocket" => Some(serde_json::json!(self.device)),
+            "rust-whisper" | "rust-wav2vec2" | "rust-vibevoice" => {
+                Some(serde_json::json!(config.candle_device))
+            }
+            _ => None,
+        }
     }
     pub fn is_gguf(&self) -> bool {
         self.checkpoint.is_some() || self.bundle.files.iter().any(|f| f.name.ends_with(".gguf"))
@@ -91,9 +87,9 @@ impl Entry {
         match self.bundle.family.as_str() {
             #[cfg(feature = "candle-tts")]
             "rust-vibevoice" => {
-                use any_tts::{DeviceSelection, ModelType, TtsConfig};
+                use any_tts::{ModelType, TtsConfig};
                 let cfg = TtsConfig::new(ModelType::VibeVoiceRealtime)
-                    .with_device(DeviceSelection::Cpu)
+                    .with_device(config.candle_device.speech())
                     .with_model_path(root.to_string_lossy());
                 let model = any_tts::load_model(cfg)?;
                 ensure!(
@@ -113,7 +109,15 @@ impl Entry {
             "rust-nemotron" => Ok(Model::Nemotron(std::sync::Arc::new(
                 crate::nemotron::Engine::load(&self.weights(&root)?, self.device)?,
             ))),
-            "rust-whisper" => Ok(Model::Whisper(load_whisper(&root, name)?)),
+            "rust-whisper" => Ok(Model::Whisper(crate::whisper::Engine::load(
+                &root,
+                name,
+                config.candle_device,
+            )?)),
+            "rust-wav2vec2" => Ok(Model::Wav2Vec(Box::new(crate::wav2vec::Engine::load(
+                &root,
+                config.candle_device,
+            )?))),
             #[cfg(unix)]
             "rust-qwen3-asr" => {
                 qwen_asr::kernels::set_threads(config.threads as usize);
@@ -142,35 +146,6 @@ impl Entry {
             }
         }
     }
-}
-
-pub fn load_whisper(dir: &Path, name: &str) -> Result<Box<WhisperCandle>> {
-    let files = WhisperBytes {
-        name: name.into(),
-        config: fs::read_to_string(dir.join("config.json"))?,
-        tokenizer: fs::read(dir.join("tokenizer.json"))?,
-        weights: fs::read(dir.join("model.safetensors"))?,
-    };
-    Ok(Box::new(WhisperCandle::from_bytes(files, Precision::F32)?))
-}
-
-pub fn transcribe(model: &WhisperCandle, pcm: &[i16], lang: &str) -> Result<String> {
-    let options = AsrOptions {
-        language: (!lang.is_empty()).then(|| lang.into()),
-        vad: false,
-        ..Default::default()
-    };
-    let mut texts = Vec::new();
-    for chunk in pcm.chunks(16000 * 25) {
-        let audio = AudioBuffer {
-            sample_rate: 16000,
-            channels: 1,
-            samples: chunk.iter().map(|&s| s as f32 / 32768.).collect(),
-        };
-        let result = model.transcribe(&audio, &options)?;
-        texts.extend(result.segments.into_iter().map(|s| s.value));
-    }
-    Ok(texts.join(" ").trim().to_string())
 }
 
 pub fn pcm16(samples: Vec<f32>) -> Result<Vec<u8>> {
@@ -212,7 +187,8 @@ impl Model {
     pub fn transcribe(&mut self, pcm: &[i16], lang: &str) -> Result<String> {
         match self {
             Model::Nemotron(model) => model.transcribe(pcm, lang),
-            Model::Whisper(model) => transcribe(model, pcm, lang),
+            Model::Whisper(model) => model.transcribe(pcm, lang),
+            Model::Wav2Vec(model) => model.transcribe(pcm),
             #[cfg(unix)]
             Model::Qwen(model) => {
                 // Keep only immutable weights across requests, never decoder state.
@@ -277,7 +253,7 @@ mod tests {
         let entries = catalog()?;
         assert_eq!(
             entries.len(),
-            9 + usize::from(cfg!(unix))
+            16 + usize::from(cfg!(unix))
                 + usize::from(cfg!(feature = "candle-tts"))
                 + if cfg!(feature = "onnx") { 48 } else { 0 }
         );
