@@ -29,12 +29,21 @@ pub fn reference(config: &Config, bundle: &Bundle, name: &str) -> Result<Vec<f32
         None if name == "default" => &default,
         None => return Err(bad("Unknown Chatterbox voice")),
     };
-    read_voice(path).map_err(|_| {
+    let samples = read_voice(path).map_err(|_| {
         Error(
             axum::http::StatusCode::SERVICE_UNAVAILABLE,
             "Chatterbox requires at least one second of mono 24 kHz PCM16 or float32 WAV".into(),
         )
-    })
+    })?;
+    // Match Resemble AI's Turbo conditioning requirement. Shorter clips
+    // can yield repeated or unintelligible speech even when encoding succeeds.
+    if bundle.family == "chatterbox-turbo" && samples.len() <= 5 * RATE {
+        return Err(Error(
+            axum::http::StatusCode::SERVICE_UNAVAILABLE,
+            "Chatterbox Turbo requires a voice recording longer than five seconds".into(),
+        ));
+    }
+    Ok(samples)
 }
 
 fn read_voice(path: &Path) -> Result<Vec<f32>> {
@@ -361,7 +370,9 @@ mod tests {
             chatterbox_voices: std::collections::BTreeMap::from([("example".into(), path.clone())]),
             ..Default::default()
         };
-        let bundle = &crate::native::catalog()?["chatterbox"];
+        let catalog = crate::native::catalog()?;
+        let bundle = &catalog["chatterbox"];
+        let turbo = &catalog["chatterbox-turbo"];
         let write = |sample, count, rate| {
             std::fs::write(
                 &path,
@@ -371,6 +382,11 @@ mod tests {
         write(4000, 11 * RATE, 24000)?;
         assert_eq!(reference(&config, bundle, "example")?.len(), 10 * RATE);
         assert!(reference(&config, bundle, path.to_str().unwrap()).is_err());
+        write(4000, 5 * RATE, 24000)?;
+        assert!(reference(&config, bundle, "example").is_ok());
+        assert!(reference(&config, turbo, "example").is_err());
+        write(4000, 5 * RATE + 1, 24000)?;
+        assert!(reference(&config, turbo, "example").is_ok());
         write(4000, RATE - 1, 24000)?;
         assert!(read_voice(&path).is_err());
         write(4000, RATE, 16000)?;

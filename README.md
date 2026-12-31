@@ -266,7 +266,7 @@ Choose `chatterbox` for Original or `chatterbox-turbo` for Turbo. Only Turbo sup
 
 The first request loads all four graphs. Allow a longer client timeout for cold starts, especially with Original on CPU. Voice keeps the model and the most recent reference conditioning in memory until you unload the model or stop the service.
 
-Both bundles include the same `default_voice.wav` from the Original export. To use your own voice, add named references to the server TOML and restart. Use only recordings you have permission to use. Supply at least one second of clear speech as a mono 24 kHz PCM16 or float32 WAV. Voice reads up to ten seconds. Set `default` here to override the bundled recording.
+Both bundles include the same `default_voice.wav` from the Original export. To use your own voice, add named references to the server TOML and restart. Use only recordings you have permission to use. Use 6–10 seconds of clear speech from one speaker in a mono 24 kHz PCM16 or float32 WAV. [Turbo requires more than five seconds](https://github.com/resemble-ai/chatterbox/blob/master/src/chatterbox/tts_turbo.py). Original accepts at least one second. Voice reads up to ten seconds. Set `default` here to override the bundled recording.
 
 ```toml
 [chatterbox_voices]
