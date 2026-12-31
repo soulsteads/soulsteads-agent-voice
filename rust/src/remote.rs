@@ -29,6 +29,10 @@ pub fn url(value: &str) -> Result<Url> {
             && url.fragment().is_none(),
         "Use HTTP(S) without credentials, query or fragment"
     );
+    ensure!(
+        url.scheme() != "https" || cfg!(feature = "https"),
+        "HTTPS endpoint requires the https feature"
+    );
     Ok(url)
 }
 
@@ -257,7 +261,7 @@ pub async fn recognize(
         };
         return Ok(text.as_str().ok_or_else(upstream)?.trim().to_owned());
     }
-    #[cfg(feature = "python-sdks")]
+
     if app.adapters.contains_key(&model) {
         if temperature.unwrap_or_default() != 0. {
             return Err(bad("Expected temperature 0"));
@@ -372,7 +376,7 @@ pub async fn synthesize(
             )
         } else {
             let voice = app.config.openai.voices.get(&voice).unwrap_or(&voice);
-            #[cfg(feature = "python-sdks")]
+
             if let Some(adapter) = app.adapters.get(&name) {
                 let (pcm, rate) = adapter.speak(&input, voice, speed)?;
                 return audio::encode(pcm, rate, format).map_err(|_| upstream());

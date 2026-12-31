@@ -4,40 +4,56 @@ version = "0.1.0"
 description = "Local speech and real-time voice for ACP and A2A agents"
 license = "Apache-2.0"
 edition = "2024"
-rust-version = "1.92"
+rust-version = "1.95"
 
 [features]
 default = []
-shared = ["sherpa-onnx/shared"]
+https = ["reqwest/rustls-tls-native-roots"]
+onnx = ["dep:sherpa-onnx", "dep:ort", "dep:ort-sys", "dep:rustfft"]
+shared = ["onnx", "sherpa-onnx/shared"]
+candle-tts = ["dep:any-tts"]
+neutts = ["dep:neutts-mini-1"]
 cuda = ["shared", "ort/cuda"]
 coreml = ["shared", "ort/coreml"]
-livekit = ["shared", "dep:livekit", "dep:futures-util"]
-python-sdks = ["dep:pyo3"]
+livekit = ["sherpa-onnx?/shared", "dep:livekit", "dep:futures-util"]
 
 [dependencies]
+any-tts = { version = "=0.2.0", optional = true, default-features = false, features = ["qwen3-tts", "omnivoice"] }
 anyhow = "1"
 axum = { version = "0.8", features = ["multipart", "ws"] }
 base64 = "0.22"
 bzip2 = "0.6"
 clap = { version = "4", features = ["derive"] }
 earshot = "=0.1.0"
+ffai-core = "0.9.3"
+ffai-mercury = { version = "=1.2.3", default-features = false }
+flacenc = { version = "0.5.1", default-features = false }
 fs2 = "0.4"
 futures-util = { version = "0.3", optional = true }
 hound = "3.5"
 indexmap = { version = "2", features = ["serde"] }
 livekit = { version = "0.15", optional = true, features = ["rustls-tls-native-roots"] }
-ort = { version = "=2.0.0-rc.15", default-features = false, features = ["std", "api-17"] }
+neutts-mini-1 = { version = "0.2.0", optional = true }
+opus-pure = "0.2.7"
+ort = { optional = true, version = "=2.0.0-rc.15", default-features = false, features = ["std", "api-17"] }
 # Use the ONNX Runtime linked by sherpa-onnx.
-ort-sys = { version = "=2.0.0-rc.15", default-features = false, features = ["disable-linking"] }
-pyo3 = { version = "0.27", optional = true, features = ["auto-initialize"] }
-reqwest = { version = "0.12", default-features = false, features = ["rustls-tls-native-roots", "multipart", "json", "blocking"] }
-rustfft = "6"
+ort-sys = { optional = true, version = "=2.0.0-rc.15", default-features = false, features = ["disable-linking"] }
+reqwest = { version = "0.12", default-features = false, features = ["multipart", "json", "blocking"] }
+rubato = "0.16.2"
+rustfft = { version = "6", optional = true }
+rusty_aac = "2.3.1"
+rusty_mp3 = "1.9.0"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 sha2 = "0.10"
-sherpa-onnx = { version = "=1.13.8", default-features = false }
+sherpa-onnx = { optional = true, version = "=1.13.8", default-features = false }
+symphonia = { version = "0.5.5", features = ["all"] }
 tar = "0.4"
 tempfile = "3"
 tokio = { version = "1", features = ["full"] }
 toml = "0.9"
 uuid = { version = "1", features = ["v4"] }
+
+# This engine uses Unix memory mapping and provides its own Rust CPU kernels.
+[target.'cfg(unix)'.dependencies]
+qwen-asr = { version = "=0.11.5", default-features = false }

@@ -12,7 +12,7 @@ use std::time::{Duration, Instant};
 struct Args {
     #[arg(long,num_args=1..,default_value="http://127.0.0.1:8765/v1")]
     urls: Vec<String>,
-    #[arg(long, default_value = "moonshine-tiny")]
+    #[arg(long, default_value = "whisper-tiny.en")]
     stt: String,
     #[arg(long, default_value = "piper")]
     tts: String,

@@ -1,8 +1,8 @@
 # Accept common client IDs while running local models in Rust.
-# Install whisper-base and piper-en-gb first. Choose other presets as needed.
+# Install whisper-base and piper first. Choose other presets as needed.
 [openai.models]
 whisper-1 = "whisper-base"
-tts-1 = "piper-en-gb"
+tts-1 = "piper"
 
 # Map client voice labels to local speakers. No OpenAI voices are downloaded.
 [openai.voices]

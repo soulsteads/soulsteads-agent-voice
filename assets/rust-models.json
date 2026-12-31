@@ -1,0 +1,185 @@
+{
+  "whisper-tiny.en": {
+    "task": "stt",
+    "directory": "rust-whisper-tiny.en",
+    "family": "rust-whisper",
+    "title": "Whisper Tiny.En",
+    "publisher": "OpenAI",
+    "languages": "English",
+    "archive_size": 153467752,
+    "files": [
+      {
+        "name": "model.safetensors",
+        "url": "https://huggingface.co/openai/whisper-tiny.en/resolve/87c7102498dcde7456f24cfd30239ca606ed9063/model.safetensors",
+        "sha256": "db59695928ded6043adaef491a53ef4e12da9611184d77c53baa691a60b958ad",
+        "size": 151060136
+      },
+      {
+        "name": "config.json",
+        "url": "https://huggingface.co/openai/whisper-tiny.en/resolve/87c7102498dcde7456f24cfd30239ca606ed9063/config.json",
+        "sha256": "b5366317df280f79e6cc366f259f379674f81a8721d458acf2e00680ccb10b1d",
+        "size": 1937
+      },
+      {
+        "name": "tokenizer.json",
+        "url": "https://huggingface.co/openai/whisper-tiny.en/resolve/87c7102498dcde7456f24cfd30239ca606ed9063/tokenizer.json",
+        "sha256": "5eb60cec1e77aeeb6869a2bb5a8e01a84c3fe5d072d75369343021fe6f5310d0",
+        "size": 2405679
+      }
+    ],
+    "language_hints": [
+      "en"
+    ]
+  },
+  "whisper-tiny": {
+    "task": "stt",
+    "directory": "rust-whisper-tiny",
+    "family": "rust-whisper",
+    "title": "Whisper Tiny",
+    "publisher": "OpenAI",
+    "languages": "Multilingual",
+    "archive_size": 153544121,
+    "files": [
+      {
+        "name": "model.safetensors",
+        "url": "https://huggingface.co/openai/whisper-tiny/resolve/169d4a4341b33bc18d8881c4b69c2e104e1cc0af/model.safetensors",
+        "sha256": "7ebd0e69e78190ffe1438491fa05cc1f5c1aa3a4c4db3bc1723adbb551ea2395",
+        "size": 151061672
+      },
+      {
+        "name": "config.json",
+        "url": "https://huggingface.co/openai/whisper-tiny/resolve/169d4a4341b33bc18d8881c4b69c2e104e1cc0af/config.json",
+        "sha256": "ffdccec4f3211f4c63310f2b7098f309fe70f3952cedc5e4d11e43f5b2379b98",
+        "size": 1983
+      },
+      {
+        "name": "tokenizer.json",
+        "url": "https://huggingface.co/openai/whisper-tiny/resolve/169d4a4341b33bc18d8881c4b69c2e104e1cc0af/tokenizer.json",
+        "sha256": "27fc476bfe7f17299480be2273fc0608e4d5a99aba2ab5dec5374b4482d1a566",
+        "size": 2480466
+      }
+    ]
+  },
+  "whisper-base": {
+    "task": "stt",
+    "directory": "rust-whisper-base",
+    "family": "rust-whisper",
+    "title": "Whisper Base",
+    "publisher": "OpenAI",
+    "languages": "Multilingual",
+    "archive_size": 292886385,
+    "files": [
+      {
+        "name": "model.safetensors",
+        "url": "https://huggingface.co/openai/whisper-base/resolve/e37978b90ca9030d5170a5c07aadb050351a65bb/model.safetensors",
+        "sha256": "07cadb9f25677c8d50df603e66a98fbd842cce45047139baeb16e6219a1e807b",
+        "size": 290403936
+      },
+      {
+        "name": "config.json",
+        "url": "https://huggingface.co/openai/whisper-base/resolve/e37978b90ca9030d5170a5c07aadb050351a65bb/config.json",
+        "sha256": "a153c53883a6799b6f056b4a8d1a515c9926d03994682ba88a7616618d7da0c1",
+        "size": 1983
+      },
+      {
+        "name": "tokenizer.json",
+        "url": "https://huggingface.co/openai/whisper-base/resolve/e37978b90ca9030d5170a5c07aadb050351a65bb/tokenizer.json",
+        "sha256": "27fc476bfe7f17299480be2273fc0608e4d5a99aba2ab5dec5374b4482d1a566",
+        "size": 2480466
+      }
+    ]
+  },
+  "whisper-large-v3-turbo": {
+    "task": "stt",
+    "directory": "rust-whisper-large-v3-turbo",
+    "family": "rust-whisper",
+    "title": "Whisper Large V3 Turbo",
+    "publisher": "OpenAI",
+    "languages": "Multilingual",
+    "archive_size": 1620536457,
+    "files": [
+      {
+        "name": "model.safetensors",
+        "url": "https://huggingface.co/openai/whisper-large-v3-turbo/resolve/41f01f3fe87f28c78e2fbf8b568835947dd65ed9/model.safetensors",
+        "sha256": "542566a422ae4f3fd23f1ba11add198fca01bbf82e66e6a2857b3f608b1eb9d1",
+        "size": 1617824864
+      },
+      {
+        "name": "config.json",
+        "url": "https://huggingface.co/openai/whisper-large-v3-turbo/resolve/41f01f3fe87f28c78e2fbf8b568835947dd65ed9/config.json",
+        "sha256": "c5b526b3e3cd64cd8940dabb45e8ba726629e22d8ed389c29b552f9140daf04a",
+        "size": 1256
+      },
+      {
+        "name": "tokenizer.json",
+        "url": "https://huggingface.co/openai/whisper-large-v3-turbo/resolve/41f01f3fe87f28c78e2fbf8b568835947dd65ed9/tokenizer.json",
+        "sha256": "297b13372ac43916285644fb9687add3cc62ee2a1adb60da3dc25cc94c1871fd",
+        "size": 2710337
+      }
+    ]
+  },
+  "piper": {
+    "task": "tts",
+    "directory": "rust-piper",
+    "family": "rust-piper",
+    "title": "Piper Lessac",
+    "publisher": "Piper",
+    "languages": "English",
+    "archive_size": 66825018,
+    "files": [
+      {
+        "name": "en_US-lessac-medium.onnx",
+        "url": "https://huggingface.co/rhasspy/piper-voices/resolve/8d2c956a41f53fda9e69322732b123196795ab29/en/en_US/lessac/medium/en_US-lessac-medium.onnx",
+        "sha256": "5efe09e69902187827af646e1a6e9d269dee769f9877d17b16b1b46eeaaf019f",
+        "size": 63201294
+      },
+      {
+        "name": "en_US-lessac-medium.onnx.json",
+        "url": "https://huggingface.co/rhasspy/piper-voices/resolve/8d2c956a41f53fda9e69322732b123196795ab29/en/en_US/lessac/medium/en_US-lessac-medium.onnx.json",
+        "sha256": "efe19c417bed055f2d69908248c6ba650fa135bc868b0e6abb3da181dab690a0",
+        "size": 4885
+      },
+      {
+        "name": "MODEL_CARD",
+        "url": "https://huggingface.co/rhasspy/piper-voices/resolve/8d2c956a41f53fda9e69322732b123196795ab29/en/en_US/lessac/medium/MODEL_CARD",
+        "sha256": "ce49eb457742208166d399a40cdec2c7fa9db77960930031564ab56f12882645",
+        "size": 351
+      },
+      {
+        "name": "cmudict.dict",
+        "url": "https://raw.githubusercontent.com/cmusphinx/cmudict/74790861f652b15e4ac49015a90074ad62a27690/cmudict.dict",
+        "sha256": "81917843c7f44ce2b094ac63873c2c7a4cf802040792c455ba3ca406891c3d22",
+        "size": 3618488
+      }
+    ]
+  },
+  "qwen3-asr": {
+    "task": "stt",
+    "directory": "rust-qwen3-asr",
+    "family": "rust-qwen3-asr",
+    "title": "Qwen3-ASR 0.6B",
+    "publisher": "Qwen",
+    "languages": "Multilingual",
+    "archive_size": 1880540390,
+    "files": [
+      {
+        "name": "merges.txt",
+        "url": "https://huggingface.co/Qwen/Qwen3-ASR-0.6B/resolve/5eb144179a02acc5e5ba31e748d22b0cf3e303b0/merges.txt",
+        "sha256": "8831e4f1a044471340f7c0a83d7bd71306a5b867e95fd870f74d0c5308a904d5",
+        "size": 1671853
+      },
+      {
+        "name": "model.safetensors",
+        "url": "https://huggingface.co/Qwen/Qwen3-ASR-0.6B/resolve/5eb144179a02acc5e5ba31e748d22b0cf3e303b0/model.safetensors",
+        "sha256": "79d6cbd4c98c7bbffe9db2edac07f56cd6637d0d5944b27f6c2b8353840323ea",
+        "size": 1876091704
+      },
+      {
+        "name": "vocab.json",
+        "url": "https://huggingface.co/Qwen/Qwen3-ASR-0.6B/resolve/5eb144179a02acc5e5ba31e748d22b0cf3e303b0/vocab.json",
+        "sha256": "ca10d7e9fb3ed18575dd1e277a2579c16d108e32f27439684afa0e10b1440910",
+        "size": 2776833
+      }
+    ]
+  }
+}

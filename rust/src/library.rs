@@ -1,5 +1,6 @@
 //! Embedded UI and loopback-only model management.
 use super::*;
+use anyhow::Context;
 use axum::{
     extract::{ConnectInfo, Path, Request},
     middleware::Next,
@@ -111,6 +112,30 @@ fn defaults(app: &Service) -> Value {
     d
 }
 
+impl Bundle {
+    fn archive_url(&self) -> String {
+        let tag = if self.task == "stt" {
+            "asr-models"
+        } else {
+            "tts-models"
+        };
+        format!(
+            "https://github.com/k2-fsa/sherpa-onnx/releases/download/{tag}/{}.tar.bz2",
+            self.directory
+        )
+    }
+
+    fn sources(&self) -> BTreeMap<String, String> {
+        if self.files.is_empty() {
+            return BTreeMap::from([(format!("{}.tar.bz2", self.directory), self.archive_url())]);
+        }
+        self.files
+            .iter()
+            .map(|f| (format!("{}/{}", self.directory, f.name), f.url.clone()))
+            .collect()
+    }
+}
+
 async fn list(State(app): State<App>) -> Json<Value> {
     let mut models = Vec::new();
     for (id, m) in &app.models {
@@ -129,13 +154,23 @@ async fn list(State(app): State<App>) -> Json<Value> {
             vec![]
         };
         let loaded = m.model.try_lock().map(|v| v.is_some()).unwrap_or(true);
-        models.push(json!({"id":id,"title":b.title,"aliases":aliases,"publisher":b.publisher,"languages":b.languages,
-            "task":b.task,"size":b.archive_size,"installed":app.installed(m),"hints":b.language_hints,
-            "loaded":loaded,"rust":true,"sha256":b.sha256,"voices":voices}));
+        let runtime = match b.family.as_str() {
+            "rust-qwen3-asr" => "Rust · Qwen ASR",
+            "rust-piper" | "rust-whisper" => "Rust · Candle",
+            _ => "Sherpa ONNX",
+        };
+        models.push(json!({
+            "id":id, "title":b.title, "aliases":aliases, "publisher":b.publisher,
+            "languages":b.languages, "task":b.task, "size":b.archive_size,
+            "installed":app.installed(m), "hints":b.language_hints, "voices":voices,
+            "downloadable":cfg!(feature="https"), "loaded":loaded, "runtime":runtime,
+            "sha256":b.sha256, "sources":b.sources(),
+            "checksums":b.files.iter().map(|f|(&f.name,&f.sha256)).collect::<BTreeMap<_,_>>()
+        }));
     }
-    #[cfg(feature = "python-sdks")]
+
     for (id, m) in &app.adapters {
-        models.push(json!({"id":id,"title":id,"publisher":"SDK","task":m.task(),"installed":true,"configured":true,"loaded":m.loaded()}));
+        models.push(json!({"id":id,"title":id,"publisher":"Local","task":m.task(),"installed":true,"configured":true,"loaded":m.loaded()}));
     }
     for (id, m) in &app.config.servers {
         models.push(json!({"id":id,"title":id,"publisher":"Server","task":m.task,"configured":true,"installed":true}));
@@ -197,7 +232,6 @@ fn save_preferences(app: &Service, prefs: &Value) -> Result<(), Error> {
 }
 
 async fn unload(State(app): State<App>, Json(s): Json<Selection>) -> Result<Json<Value>, Error> {
-    #[cfg(feature = "python-sdks")]
     if let Some(model) = app.adapters.get(&s.model) {
         model.unload()?;
         return Ok(Json(json!({"loaded":false})));
@@ -218,6 +252,9 @@ async fn download(
     State(app): State<App>,
     Json(s): Json<Selection>,
 ) -> Result<(StatusCode, Json<Value>), Error> {
+    if !cfg!(feature = "https") {
+        return Err(bad("Downloads disabled. Use install --from DIR"));
+    }
     let name = s.model;
     let m = app
         .models
@@ -241,7 +278,7 @@ async fn download(
         let _guard = app.library.downloads.lock().await;
         let state = app.clone();
         let key = name.clone();
-        let result = spawn_blocking(move || install(&state, &key)).await;
+        let result = spawn_blocking(move || install(&state, &key, None)).await;
         let status = match result {
             Ok(Ok(())) => json!({"state":"installed","bytes":0}),
             _ => {
@@ -253,42 +290,69 @@ async fn download(
     Ok((StatusCode::ACCEPTED, Json(queued)))
 }
 
-pub fn install(app: &Service, name: &str) -> Result<()> {
+pub fn install(app: &Service, name: &str, source: Option<&std::path::Path>) -> Result<()> {
     let entry = &app.models[name];
     if app.installed(entry) {
         return Ok(());
     }
     let b = &entry.bundle;
-    let tag = if b.task == "stt" {
-        "asr-models"
-    } else {
-        "tts-models"
-    };
-    let url = format!(
-        "https://github.com/k2-fsa/sherpa-onnx/releases/download/{tag}/{}.tar.bz2",
-        b.directory
-    );
     let root = &app.config.model_dir;
     fs::create_dir_all(root)?;
     let staging = tempfile::tempdir_in(root)?;
-    let mut file = tempfile::tempfile_in(root)?;
+
     let progress = |state: &str, bytes: u64| {
         if let Some(job) = app.library.jobs.lock().unwrap().get_mut(name) {
             *job = json!({"state":state,"bytes":bytes})
         }
     };
     progress("downloading", 0);
-    let res = reqwest::blocking::Client::builder()
-        .timeout(Duration::from_secs(1800))
-        .https_only(true)
-        .build()?
-        .get(url)
-        .send()?
-        .error_for_status()?;
-    verify(res, &mut file, b, &progress)?;
-    file.rewind()?;
-    tar::Archive::new(bzip2::read::BzDecoder::new(file)).unpack(staging.path())?;
+    ensure!(
+        source.is_some() || cfg!(feature = "https"),
+        "Use install --from DIR or enable the https feature"
+    );
+    let client = if source.is_none() {
+        Some(
+            reqwest::blocking::Client::builder()
+                .timeout(Duration::from_secs(1800))
+                .https_only(true)
+                .build()?,
+        )
+    } else {
+        None
+    };
+    let open = |url: &str, relative: &str| -> Result<Box<dyn Read>> {
+        if let Some(root) = source {
+            return Ok(Box::new(fs::File::open(root.join(relative))?));
+        }
+        let client = client.as_ref().context("Missing download client")?;
+        Ok(Box::new(client.get(url).send()?.error_for_status()?))
+    };
     let dir = staging.path().join(&b.directory);
+    if b.files.is_empty() {
+        let url = b.archive_url();
+        let mut file = tempfile::tempfile_in(root)?;
+        verify(
+            open(&url, &format!("{}.tar.bz2", b.directory))?,
+            &mut file,
+            b.archive_size,
+            &b.sha256,
+            &progress,
+        )?;
+        progress("extracting", b.archive_size);
+        file.rewind()?;
+        tar::Archive::new(bzip2::read::BzDecoder::new(file)).unpack(staging.path())?;
+    } else {
+        fs::create_dir(&dir)?;
+        let mut done = 0;
+        for part in &b.files {
+            let mut file = fs::File::create_new(dir.join(&part.name))?;
+            let response = open(&part.url, &format!("{}/{}", b.directory, part.name))?;
+            verify(response, &mut file, part.size, &part.sha256, &|state, n| {
+                progress(state, done + n)
+            })?;
+            done += part.size;
+        }
+    }
     ensure!(dir.symlink_metadata()?.is_dir(), "Missing model directory");
     // Capture the active pair before publishing a preset earlier in catalog order.
     let _guard = app.library.preferences.lock().unwrap();
@@ -328,7 +392,8 @@ pub fn router_config(app: &Service, key: PathBuf, port: u16, voice: u16) -> Resu
 fn verify(
     mut res: impl Read,
     mut file: impl Write,
-    b: &Bundle,
+    size: u64,
+    sha256: &str,
     progress: &impl Fn(&str, u64),
 ) -> Result<()> {
     let mut digest = Sha256::new();
@@ -340,16 +405,17 @@ fn verify(
             break;
         }
         total += n as u64;
-        ensure!(total <= b.archive_size, "Archive larger than catalog");
+        ensure!(total <= size, "File larger than catalog");
         digest.update(&buf[..n]);
         file.write_all(&buf[..n])?;
         progress("downloading", total);
     }
+    ensure!(total == size, "Incomplete model file");
     ensure!(
-        format!("{:x}", digest.finalize()) == b.sha256,
+        format!("{:x}", digest.finalize()) == sha256,
         "Model checksum mismatch"
     );
-    progress("extracting", total);
+
     Ok(())
 }
 
@@ -363,10 +429,45 @@ mod tests {
         let mut b = app.models.into_iter().next().unwrap().1.bundle;
         b.archive_size = 3;
         b.sha256 = format!("{:x}", Sha256::digest(b"abc"));
-        let check = |data: &[u8]| verify(data, std::io::sink(), &b, &|_, _| {});
+        let check =
+            |data: &[u8]| verify(data, std::io::sink(), b.archive_size, &b.sha256, &|_, _| {});
         check(b"abc")?;
         assert!(check(b"bad").is_err());
+        assert!(check(b"ab").is_err());
         assert!(check(b"abcd").is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn offline_import_publishes_only_a_complete_verified_bundle() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let mirror = temp.path().join("mirror");
+        let mut app = Service::new(Config {
+            model_dir: temp.path().join("cache"),
+            ..Default::default()
+        })?;
+        let (id, entry) = app
+            .models
+            .iter_mut()
+            .find(|(_, m)| m.bundle.family == "rust-piper")
+            .unwrap();
+        let id = id.clone();
+        let partdir = mirror.join(&entry.bundle.directory);
+        fs::create_dir_all(&partdir)?;
+        for f in &mut entry.bundle.files {
+            f.sha256 = format!("{:x}", Sha256::digest(b"abc"));
+            f.size = 3;
+            fs::write(partdir.join(&f.name), b"abc")?;
+        }
+        let last = partdir.join(&entry.bundle.files.last().unwrap().name);
+        fs::write(&last, b"bad")?;
+        assert!(install(&app, &id, Some(&mirror)).is_err());
+        assert!(!app.installed(&app.models[&id]));
+        assert!(!app.config.model_dir.join("defaults.json").exists());
+        fs::write(&last, b"abc")?;
+        install(&app, &id, Some(&mirror))?;
+        assert!(app.installed(&app.models[&id]));
+        assert_eq!(app.resolve(None, "tts")?, id);
         Ok(())
     }
 }

@@ -1,3 +1,9 @@
 [workspace]
-members = ["rust"]
+members = ["rust", "rust/tokenizer-regex"]
+default-members = ["rust"]
 resolver = "3"
+
+# Mercury and optional Candle models turn on the native regex engine in
+# tokenizers. Use its Rust regex semantics even with those features unified.
+[patch.crates-io]
+onig = { path = "rust/tokenizer-regex" }

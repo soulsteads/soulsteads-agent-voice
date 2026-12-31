@@ -1,0 +1,7 @@
+# Build with --features neutts. Obtain the trusted native runtime directly
+# from the vendor and review the separate model and runtime terms.
+[local.neutts-mini-1]
+engine = "neutts-mini-1"
+directory = "/models/neutts-mini-1"
+runtime = "/opt/neutts-2.0.1"
+voice = "arthur"

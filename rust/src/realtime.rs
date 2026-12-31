@@ -347,7 +347,7 @@ mod tests {
         let tmp = tempfile::tempdir()?;
         cfg.model_dir = tmp.path().into();
         let app = Arc::new(Service::new(cfg)?);
-        for id in ["moonshine-tiny", "piper"] {
+        for id in ["whisper-tiny.en", "piper"] {
             std::fs::create_dir(tmp.path().join(&app.models[id].bundle.directory))?;
         }
         let turn = serde_json::from_value(json!({"agent":"chat"}))?;

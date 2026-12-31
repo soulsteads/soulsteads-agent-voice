@@ -1,35 +1,45 @@
-# Enable only the models that fit your Mac. These are lazy-loaded.
-[mlx.fish-drama-3]
+# Explicit HTTP routes for an independently operated local audio server.
+# Adjust its port, supported checkpoint IDs and speaker names before selecting a model.
+# Use examples/candle.toml instead for in-process Qwen3-TTS and OmniVoice.
+
+[servers.fish-drama-3]
 task = "tts"
 model = "mlx-community/fish-audio-drama-3-4bit"
+base_url = "http://127.0.0.1:8101/v1"
 
-[mlx.breeze-tts-2]
+[servers.breeze-tts-2]
 task = "tts"
 model = "mlx-community/Breeze-TTS-2-mlx"
-options = { instruct = "A calm and conversational voice." }
+base_url = "http://127.0.0.1:8101/v1"
 
-[mlx.ming-3]
+[servers.ming-3]
 task = "tts"
 model = "mlx-community/Ming-3.0-tts-tiny-4bit"
-options = { voice = "US_James" }
+base_url = "http://127.0.0.1:8101/v1"
+voice = "US_James"
 
-[mlx.qwen3-tts]
+[servers.qwen3-tts]
 task = "tts"
 model = "mlx-community/Qwen3-TTS-12Hz-1.7B-CustomVoice-bf16"
-options = { voice = "Vivian" }
+base_url = "http://127.0.0.1:8101/v1"
+voice = "Vivian"
 
-[mlx.fish-s2-pro]
+[servers.fish-s2-pro]
 task = "tts"
 model = "mlx-community/fish-audio-s2-pro"
+base_url = "http://127.0.0.1:8101/v1"
 
-[mlx.phonon]
+[servers.phonon]
 task = "tts"
 model = "gradium/phonon-31m-en"
+base_url = "http://127.0.0.1:8101/v1"
 
-[mlx.omnivoice]
+[servers.omnivoice]
 task = "tts"
 model = "mlx-community/OmniVoice-bfloat16"
+base_url = "http://127.0.0.1:8101/v1"
 
-[mlx.pocket-tts]
+[servers.pocket-tts]
 task = "tts"
 model = "mlx-community/pocket-tts"
+base_url = "http://127.0.0.1:8101/v1"

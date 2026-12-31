@@ -1,0 +1,14 @@
+# Build with --features candle-tts. Point each directory at local weights.
+[local.qwen3-tts]
+engine = "qwen3-tts"
+directory = "/models/Qwen3-TTS-12Hz-1.7B-CustomVoice"
+voice = "Vivian"
+
+[local.omnivoice]
+engine = "omnivoice"
+directory = "/models/OmniVoice"
+
+# The local Whisper engine also works without candle-tts.
+[local.whisper-custom]
+engine = "whisper"
+directory = "/models/whisper-base"

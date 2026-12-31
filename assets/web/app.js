@@ -133,7 +133,7 @@ function identity(m) {
   return `<div class="identity"><span class="mark ${tint}">${icon(shape)}</span>
     <div><strong>${esc(m.title)}</strong><small>${esc(m.publisher)}</small></div></div>`;
 }
-function action(m) {
+function action(m, inDetails = false) {
   const job = data.jobs[m.id];
   if (active(m)) return `<span class="active">${icon("check")}Active</span>`;
   if (busy(job)) {
@@ -143,6 +143,7 @@ function action(m) {
   }
   const attr = `data-model="${esc(m.id)}" class="ss-button"`;
   if (m.installed) return `<button ${attr} data-action="activate">Use model</button>`;
+  if (m.downloadable === false) return inDetails ? "" : `<button class="ss-button" data-info="${esc(m.id)}">${icon("download")}Get files</button>`;
   return `<button ${attr} data-action="download">${icon("download")}${job?.error?"Retry":"Download"}</button>`;
 }
 function renderList() {
@@ -170,18 +171,27 @@ function showDetails(m) {
     ["Model ID", m.id],
     ["OpenAI aliases", m.aliases?.join(", ")],
     ["Status", active(m) ? "Active" : status],
-    ["Runtime", m.rust ? "Rust" : m.publisher === "Server" ? "Configured server" : "Rust · Python SDK"],
+    ["Runtime", m.runtime || (m.publisher === "Server" ? "Configured server" : "Local checkpoint")],
     ["Languages", m.languages],
     ["Language hints", m.hints?.join(", ")],
     ["Named voices", m.voices?.join(", ")],
     ["Archive SHA-256", m.sha256],
+    ...Object.entries(m.checksums || {}).map(([file, hash]) => [file+" SHA-256",hash]),
   ];
-  $("#details .ss-dialog-body").innerHTML = identity(m) +
-    "<dl>" + rows.filter(([,v])=>v).map(([k,v])=>`<dt>${k}</dt><dd>${esc(v)}</dd>`).join("") + "</dl>" +
+  const mirror = !m.installed && m.downloadable === false
+    ? `<h3>Offline installation</h3>
+      <p>Save each file under a folder named <code>mirror</code> using the paths below.</p>
+      <ul>${Object.entries(m.sources).map(([path,url]) =>
+        `<li><a href="${esc(url)}" target="_blank" rel="noreferrer">${esc(path)}</a></li>`
+      ).join("")}</ul>
+      <p>Run this command from the parent folder with the server’s configuration.</p>
+      <code>soulsteads-voice install --from mirror ${esc(m.id)}</code>` : "";
+  $("#details .ss-dialog-body").innerHTML = identity(m) + mirror +
+    "<dl>" + rows.filter(([,v])=>v).map(([k,v])=>`<dt>${esc(k)}</dt><dd>${esc(v)}</dd>`).join("") + "</dl>" +
     (m.loaded ? '<p>Unloading releases the model. The next request loads it again.</p>' : "") +
     `<div class="ss-dialog-actions">
       ${m.loaded ? `<button class="ss-button" data-action="unload" data-model="${esc(m.id)}">Unload from memory</button>` : ""}
-      ${action(m)}
+      ${action(m, true)}
     </div>`;
   details.showModal();
 }

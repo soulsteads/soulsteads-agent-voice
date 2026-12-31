@@ -28,10 +28,14 @@ fn config_examples_and_model_boundaries() -> Result<()> {
     for config in [
         include_str!("../../examples/harness.toml"),
         include_str!("../../examples/voice.toml"),
+        #[cfg(feature = "https")]
         include_str!("../../examples/openai.toml"),
-        #[cfg(feature = "python-sdks")]
+        #[cfg(feature = "candle-tts")]
+        include_str!("../../examples/candle.toml"),
+        #[cfg(feature = "neutts")]
+        include_str!("../../examples/neutts.toml"),
         include_str!("../../examples/apple.toml"),
-        #[cfg(feature = "python-sdks")]
+        #[cfg(feature = "cuda")]
         include_str!("../../examples/nvidia.toml"),
     ] {
         Service::new(toml::from_str(config)?)?;
@@ -62,7 +66,7 @@ async fn library_selection_guards_persistence_and_router_export() -> Result<()> 
         })
     };
     let app = Arc::new(make()?);
-    for id in ["moonshine-tiny", "piper", "piper-es"] {
+    for id in ["whisper-tiny.en", "piper", "whisper-base"] {
         fs::create_dir(dir.path().join(&app.models[id].bundle.directory))?;
     }
     let base = listen(api(app.clone())).await?;
@@ -88,11 +92,11 @@ async fn library_selection_guards_persistence_and_router_export() -> Result<()> 
         .await?
         .json()
         .await?;
-    assert_eq!(list["models"].as_array().unwrap().len(), 48);
+    assert_eq!(list["models"].as_array().unwrap().len(), app.models.len());
     let post = || {
         client
             .post(format!("{base}/api/activate"))
-            .json(&json!({"model":"piper-es"}))
+            .json(&json!({"model":"whisper-base"}))
     };
     assert_eq!(post().send().await?.status(), 403);
     let select = || post().header("x-agent-voice", "library");
@@ -104,10 +108,10 @@ async fn library_selection_guards_persistence_and_router_export() -> Result<()> 
     }
     select().send().await?.error_for_status()?;
     let restarted = make()?;
-    assert_eq!(restarted.resolve(None, "tts")?, "piper-es");
+    assert_eq!(restarted.resolve(None, "stt")?, "whisper-base");
     let key = dir.path().join("client.key");
     let export = library::router_config(&restarted, key.clone(), 14821, 8765)?;
-    assert_eq!(export["routes"][0]["model"], "piper-es");
+    assert_eq!(export["routes"][1]["model"], "whisper-base");
     assert_eq!(export["aliases"]["local-stt"]["endpoint"], "transcriptions");
     assert!(!key.exists());
     assert!(library::router_config(&restarted, key, 8765, 8765).is_err());
@@ -280,8 +284,20 @@ async fn acp_reuses_a_session_and_excludes_thoughts_and_permission_requests() ->
 }
 
 #[tokio::test]
-#[ignore = "requires installed Moonshine Tiny and Piper weights"]
+#[ignore = "requires installed Whisper Tiny English and Piper weights"]
 async fn local_audio_round_trip() -> Result<()> {
+    round_trip("whisper-tiny.en").await
+}
+
+#[cfg(unix)]
+#[tokio::test]
+#[ignore = "requires installed Rust Qwen3-ASR and Piper weights"]
+async fn qwen_audio_round_trip() -> Result<()> {
+    round_trip("qwen3-asr").await
+}
+
+async fn round_trip(recognizer: &str) -> Result<()> {
+    let prefix = if cfg!(feature = "onnx") { "rust-" } else { "" };
     let mut config = Config::default();
     if let Some(dir) = std::env::var_os("VOICE_TEST_MODEL_DIR") {
         config.model_dir = dir.into();
@@ -289,7 +305,7 @@ async fn local_audio_round_trip() -> Result<()> {
     let app = Arc::new(Service::new(config)?);
     let base = listen(api(app.clone())).await?;
     let bytes=app.http.post(format!("{base}/v1/audio/speech"))
-        .json(&json!({"input":"The sky is blue and the sun is shining today.","model":"piper","response_format":"wav"}))
+        .json(&json!({"input":"The sky is blue and the sun is shining today.","model":format!("{prefix}piper"),"response_format":"wav"}))
         .send().await?.error_for_status()?.bytes().await?;
     assert!(bytes.starts_with(b"RIFF"));
     let form = Form::new()
@@ -297,7 +313,7 @@ async fn local_audio_round_trip() -> Result<()> {
             "file",
             Part::bytes(bytes.to_vec()).file_name("sentence.wav"),
         )
-        .text("model", "moonshine-tiny")
+        .text("model", format!("{prefix}{recognizer}"))
         .text("vad_filter", "true");
     let result: Value = app
         .http

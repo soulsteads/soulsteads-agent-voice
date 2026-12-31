@@ -1,31 +1,47 @@
 # Soulsteads Voice
 
-`soulsteads-voice` is a Rust service for local transcription, speech synthesis and voice conversations with ACP or A2A agents. It serves the model library, OpenAI-compatible audio routes and interruptible WebSocket sessions on one listener. LiveKit is an optional native build feature. All 48 built-in models run without a Python installation.
+`soulsteads-voice` runs local speech recognition, speech synthesis, voice detection and interruptible ACP or A2A conversations in Rust. The default CPU build uses Candle for Whisper and Piper, plus Qwen3-ASR on Unix. It decodes, mixes, resamples and encodes audio in process. The model library and OpenAI-compatible HTTP and WebSocket routes share one listener.
 
 **Keep this unauthenticated service on a trusted machine.** Anyone with API access can invoke configured agents. Use authentication, origin controls, TLS and request limits before exposing inference. Keep the library and `/api/` management routes private.
 
 ## Build and open the model library
 
-Use Rust 1.92 or newer, a C/C++ toolchain and FFmpeg on PATH for compressed formats (including the default MP3 response) and uncommon WAV inputs. Initialize the pinned [Soulsteads Platform](https://github.com/soulsteads/soulsteads-platform) submodule before building.
+Use stable Rust 1.95 or newer and initialize the pinned [Soulsteads Platform](https://github.com/soulsteads/soulsteads-platform) submodule. The default build uses Rust implementations of inference and all six audio output formats. It requires no Python, FFmpeg, ONNX Runtime or C++ speech SDK.
+
+### Pure Rust runtime
 
 ```sh
 git submodule update --init --recursive
 cargo build --release --locked
 export PATH="$PWD/target/release:$PATH"
+soulsteads-voice catalog
+soulsteads-voice install --from /path/to/model-mirror whisper-tiny.en piper
 soulsteads-voice serve
 ```
 
-The default CPU build links Sherpa ONNX statically. Its build script fetches a native release. For offline builds prefetch Cargo dependencies and set `SHERPA_ONNX_ARCHIVE_DIR` to the directory containing the matching 1.13.8 release archive. Shared builds (LiveKit, CUDA or CoreML) require the generated native libraries next to the executable or on the system library path.
+On an empty machine, start the server and choose **Get files** next to a model. Save the linked files under the shown paths and run the displayed import command. The mirror contains `rust-whisper-tiny.en/` and `rust-piper/` with the files named in [the Rust manifest](assets/rust-models.json). Another Voice installation's model cache works as a mirror. The importer checks each file against the embedded size limit and SHA-256 and publishes the complete directory atomically.
 
-**Upgrading** — replace the old service command with `soulsteads-voice`. The default port is 8765. Pass `--listen 127.0.0.1:8766` to retain the earlier Rust listener. Existing weights and selections under `~/.cache/agent-voice` stay usable. See [GPU and additional voices](#gpu-and-additional-voices) for optional SDK configuration.
+### Download weights online
+
+For a fresh workstation, use the optional HTTPS build to populate the cache. The same files work with the pure Rust executable. Keep the HTTPS build in its own target directory to avoid overwriting the offline executable.
+
+```sh
+cargo build --locked --release --features https --target-dir target/online
+target/online/release/soulsteads-voice install whisper-tiny.en piper
+target/online/release/soulsteads-voice serve
+```
+
+The `https` feature enables in-app downloads and HTTPS calls to configured providers. Rustls uses the native-code ring provider and operating system trust store. The default build can call HTTP endpoints on a trusted local network. It rejects HTTPS configuration and disables web downloads. The installation commands below assume the online binary is on PATH unless the weights are already installed.
+
+**Upgrading from the previous service** — use `cargo build --locked --release --features https,onnx` to keep the full 48-preset Sherpa catalog, existing IDs and cache directories. This build also lists the pure Rust presets with a `rust-` prefix. In an ONNX build, select `rust-piper` and `rust-whisper-tiny.en` to use the corresponding Candle files. When switching builds, activate the desired pair again. The listener defaults to port 8765. Use `--listen 127.0.0.1:8766` to keep the older Rust port.
 
 Open **[http://127.0.0.1:8765](http://127.0.0.1:8765)** on the server machine. The library and management API accept only loopback clients and local hostnames. The executable embeds the UI and platform styles. No Node service or CDN is required.
 
-1. Search **Models** for **Moonshine Tiny** and **Piper Lessac**. Download both for a small English setup. The **Downloads** tab tracks the queue, extraction and retries. Downloads run one at a time and continue if you close the tab. Keep the server running.
-2. Choose **Use model** or switch the active pair at the top. Selecting a model name shows its API ID, runtime support and archive checksum. **Unload from memory** releases an idle model in the running process. Files stay installed and reload on the next request.
+1. Search **Models** for **Whisper Tiny.En** and **Piper Lessac**. Download both for a small English setup. The **Downloads** tab tracks the queue, extraction and retries. Downloads run one at a time and continue if you close the tab. Keep the server running.
+2. Choose **Use model** or switch the active pair at the top. Selecting a model name shows its API ID, runtime support and file checksums. **Unload from memory** releases an idle model in the running process. Files stay installed and reload on the next request.
 3. In **Playground**, generate and play speech or upload an audio file for transcription. Choose an optional [agent](#talk-to-soulsteads-harness) to hear a spoken reply.
 
-The library offers 26 ASR and 22 TTS downloads. Additional configured adapters appear alongside them. Review server destinations before selecting one, since it will receive your audio or text. The library does not test adapter readiness or install external GPU runtimes.
+The default catalog includes four Whisper checkpoints, an English Piper voice and, on Unix, Qwen3-ASR 0.6B. The optional ONNX build adds 26 ASR and 22 TTS presets. Additional configured adapters appear alongside them. Review server destinations before selecting one, since it will receive your audio or text. The library does not test adapter readiness or install external GPU runtimes.
 
 ### How switching works
 
@@ -35,12 +51,12 @@ CLI and UI installations become available on the next request. Use `soulsteads-v
 
 ## First round trip from the CLI
 
-From the repository root, stop the server and restart it with the example agents. The basic example downloads roughly 97 MB of model archives. The installer verifies SHA-256 before extraction. Model files stay under `~/.cache/agent-voice` by default.
+From the repository root, stop the server and restart it with the example agents. The basic example downloads about 220 MB of model files. The installer verifies SHA-256 before publishing the files. Model files stay under `~/.cache/agent-voice` by default.
 
 ```sh
 cargo build --locked --release --example echo-agent
 soulsteads-voice catalog
-soulsteads-voice install moonshine-tiny piper
+soulsteads-voice install whisper-tiny.en piper
 soulsteads-voice --config examples/voice.toml serve
 ```
 
@@ -53,12 +69,12 @@ curl -f http://127.0.0.1:8765/v1/audio/speech \
   -o question.wav
 
 curl -f http://127.0.0.1:8765/v1/audio/transcriptions \
-  -F file=@question.wav -F model=moonshine-tiny -F vad_filter=true
+  -F file=@question.wav -F model=whisper-tiny.en -F vad_filter=true
 ```
 
 The OpenAI SDK can use `base_url="http://127.0.0.1:8765/v1"` and a placeholder API key. See [the Rust comparison client](rust/examples/compare.rs) for working calls. The service provides offline documentation at `/docs` and an OpenAPI schema at `/openapi.json`.
 
-* **STT** accepts multipart `file`, `model`, optional `language`, `prompt` and `response_format` (`json` or `text`). JSON returns `{"text":"..."}`. Set `vad_filter=true` to skip silence. Upload at most 25 MiB and ten minutes of decodable audio. Built-in recognizers process clips in 25-second windows, which can split words. For longer recordings use faster-whisper. Only adapters with prompt support accept prompts.
+* **STT** accepts multipart `file`, `model`, optional `language`, `prompt` and `response_format` (`json` or `text`). JSON returns `{"text":"..."}`. Set `vad_filter=true` to skip silence. Upload at most 25 MiB and ten minutes of decodable audio. Built-in recognizers process clips in 25-second windows, which can split words. Only compatible upstream servers accept prompts.
 * **TTS** accepts JSON with `model`, `input` (1–4096 characters), optional `voice`, `speed` (0.25–4, default 1) and `response_format`. It returns binary MP3 by default. Other formats are WAV, FLAC, Opus in Ogg, AAC and raw 24 kHz mono signed little-endian PCM16. Use lowercase format names. Built-in voices use a numeric string or `default`. Individual models can restrict speed and voice selection.
 
 ## OpenAI-compatible audio URLs
@@ -78,20 +94,12 @@ We also accept `/audio/transcriptions`, `/audio/speech` and `/models` for client
 For clients that require `whisper-1`, `tts-1` and `alloy`, try [the local configuration](examples/openai-local.toml).
 
 ```sh
-soulsteads-voice install whisper-base piper-en-gb
+soulsteads-voice install whisper-base piper
 soulsteads-voice --config examples/openai-local.toml serve
 ```
 
-```python
-from openai import OpenAI
-
-client = OpenAI(base_url="http://127.0.0.1:8765/v1", api_key="local")
-wav = client.audio.speech.create(
-    model="tts-1", input="Hello from London.", voice="alloy", response_format="wav"
-).content
-print(client.audio.transcriptions.create(
-    model="whisper-1", file=("speech.wav", wav, "audio/wav"), language="en"
-).text)
+```sh
+cargo run --release --locked --example compare -- --tts tts-1 --stt whisper-1 --runs 3
 ```
 
 The optional `[openai.models]` aliases point to local catalog IDs. Installed aliases appear in model discovery with an `alias_of` field. The example maps `alloy` to speaker 0 of the local voice through `[openai.voices]`. These names are routing choices and do not reproduce OpenAI voices. Explicit aliases stay pinned when you switch defaults.
@@ -109,7 +117,13 @@ Use `token_env` for a bearer token environment variable and `voice` for a defaul
 
 ## Local models
 
-Install any combination by ID with `soulsteads-voice install` from [the preset catalog](assets/models.json). Models load on first use, serialize calls per model and remain resident in each process. Size memory for all models actually used. Check the model publisher's terms before deployment or redistribution.
+The [Rust catalog](assets/rust-models.json) runs on CPU. Whisper and Piper use FFai Mercury and Candle. `whisper-tiny.en` is English-only. `whisper-tiny`, `whisper-base` and `whisper-large-v3-turbo` are multilingual. These use the original OpenAI Safetensors checkpoints. `piper` reads Lessac's VITS weights directly from the ONNX file with a Rust reader and uses CMUdict for pronunciation. The ONNX file is a weight container. No native runtime is loaded for this implementation. Models are lazy-loaded and remain resident until unloaded. Check each model's license before deployment or redistribution.
+
+On Unix, `qwen3-asr` uses the Qwen3-ASR 0.6B BF16 checkpoint (1.88 GB) with Rust CPU kernels and memory-mapped weights. BLAS and vDSP are disabled. The scalar fallback on x86 can be much slower than real time. First use can create a roughly 573 MiB decoder cache alongside the checkpoint. Set `QWEN_ASR_SIDECAR=0` to disable that cache. Use `rust-qwen3-asr` for this implementation when the ONNX feature is enabled. Omit the language to detect it automatically or pass a supported code such as `en`, `zh` or `yue`. Language selection and decoding state are per request. The `threads` setting applies to Qwen and Sherpa. Use `RAYON_NUM_THREADS` to limit Candle CPU parallelism.
+
+### Optional Sherpa catalog
+
+The following [presets](assets/models.json) require `--features onnx`. This feature links Sherpa ONNX and ONNX Runtime and requires a C/C++ toolchain. For offline builds, prefetch the crate dependencies and set `SHERPA_ONNX_ARCHIVE_DIR` to the directory containing the matching 1.13.8 release archive. For offline installation supply the original `<directory>.tar.bz2` files to `install --from`.
 
 | Model ID | Implementation and selection |
 | --- | --- |
@@ -153,12 +167,19 @@ Choose a configuration file with `soulsteads-voice --config FILE serve`. Copy on
 
 For native GPU inference, build with `--features cuda` or `--features coreml` and set top-level `provider = "cuda"` or `provider = "coreml"`. Set `SHERPA_ONNX_LIB_DIR` at build time to a compatible Sherpa ONNX shared library directory with a matching GPU-enabled ONNX Runtime. Provider and operator availability depend on the platform. Verify device use on the target machine.
 
-The additional `[mlx]`, `[qwen_tts]`, `[whisper]` and `neutts` configurations use optional Rust bindings to third-party Python SDKs. Build with `cargo build --release --locked --features python-sdks` using a shared-library build of CPython (set `PYO3_PYTHON` if necessary). Install only the SDKs you use. With a virtual environment, make its packages visible to the embedded interpreter, for example via `export PYTHONPATH="$(python -c 'import site; print(site.getsitepackages()[0])')"` on Unix. There is no separate Python gateway. The `[servers]` HTTP adapter works in the default build.
+### Migrating optional model configurations
 
-* **NVIDIA** — [examples/nvidia.toml](examples/nvidia.toml) configures CUDA faster-whisper (`python -m pip install 'faster-whisper>=1.2,<2'`) and [Qwen3-TTS CustomVoice](https://huggingface.co/Qwen/Qwen3-TTS-12Hz-0.6B-CustomVoice) (`python -m pip install 'qwen-tts>=0.1'`, CUDA PyTorch, SoX and a BF16-capable GPU). Choose the 0.6B or 1.7B checkpoint and a supported speaker. Set speed to 1. Match the CUDA and cuDNN libraries to the installed runtimes.
-* **Nemotron 3.5 Transcribe 30B** — run the [NVIDIA vLLM deployment](https://huggingface.co/nvidia/NVIDIA-Nemotron-3.5-Transcribe-30B-A4B) separately on a large GPU. Set the served ID and local base URL in the NVIDIA example. The `nemotron` adapter converts the uploaded audio to a WAV data URL for `/v1/chat/completions` with thinking disabled. The client continues using the standard transcription endpoint.
-* **Apple Silicon** — install `python -m pip install 'mlx-audio>=0.6.13,<0.7'` and select [examples/apple.toml](examples/apple.toml). Its MLX Audio presets cover Fish Drama 3, Breeze TTS 2, Ming 3.0 TTS Tiny, Qwen3-TTS, Fish S2 Pro, Phonon 31M, OmniVoice and Pocket TTS. These use upstream or community checkpoints. Model-specific generation options, including instructions or authorized reference clips, belong under `options` in the trusted configuration. Use `default` to keep those options. Some checkpoints require additional packages or reference data.
-* **NeuTTS Mini 1** — install `python -m pip install 'neutts>=2'`, [accept the model terms](https://huggingface.co/neuphonic/neutts-mini-1) and authenticate with Hugging Face. Set `neutts = true` at the top of the configuration. Use model `neutts-mini-1`, speaker `arthur` or `default`, speed 1. Separate its environment from Qwen if their Hugging Face dependencies conflict.
+The embedded interpreter and `python-sdks` feature have been removed. Legacy sections are rejected at startup. No model is automatically redirected to a server. Add only trusted paths and destinations.
+
+| Former adapter | Rust configuration |
+| --- | --- |
+| `[whisper]` | Use a built-in Whisper ID or `[local.name]` with `engine = "whisper"` and a local `directory` containing `model.safetensors`, `tokenizer.json` and `config.json`. CTranslate2 weights and prompt settings require a different backend. |
+| `[qwen_tts]`, MLX OmniVoice | Build with `--features candle-tts` and edit [the local checkpoints example](examples/candle.toml). This uses CPU Candle with compatible upstream checkpoint files. The optional tokenizer training dependency uses a C++ build step. MLX quantized weights are not interchangeable. |
+| `neutts = true` | Build with `--features neutts` and edit [the NeuTTS configuration](examples/neutts.toml). This integration loads the operator-provided native 2.0.1 runtime, voice data and model. Use only trusted, verified vendor binaries. |
+| Other `[mlx]` models | [Explicit local server mappings](examples/apple.toml) cover Fish Drama 3, Breeze 2, Ming, Fish S2 Pro, Phonon and other specialist voices. These require a separately running compatible server. Configure its own model-specific generation options there. |
+| CUDA services | [NVIDIA example](examples/nvidia.toml) shows local Whisper Turbo and separately served Qwen3-TTS and Nemotron 3.5 Transcribe 30B. The latter uses WAV input at `/v1/chat/completions`. |
+
+`cuda` and `coreml` apply to Sherpa presets. Shared ONNX builds require the accompanying shared libraries on the loader path or beside the executable. LiveKit uses the native WebRTC SDK. These integrations are outside the pure Rust build.
 
 ## Connect Soulsteads Model Router
 
@@ -183,7 +204,7 @@ Use the same `--config` before `router-config` as you used before `serve`. The e
 
 ```sh
 curl -f http://127.0.0.1:8765/v1/voice/turns \
-  -F file=@question.wav -F agent=echo -F stt_model=moonshine-tiny \
+  -F file=@question.wav -F agent=echo -F stt_model=whisper-tiny.en \
   -F tts_model=piper -F voice=0 -o answer.wav
 ```
 
@@ -204,7 +225,7 @@ To let [Agent Harness](https://github.com/soulsteads/soulsteads-agent-harness) u
 Connect a WebSocket to `ws://127.0.0.1:8765/v1/voice/realtime`. Send an initial text frame within ten seconds.
 
 ```json
-{"agent":"echo","stt_model":"moonshine-tiny","tts_model":"piper","voice":"0"}
+{"agent":"echo","stt_model":"whisper-tiny.en","tts_model":"piper","voice":"0"}
 ```
 
 After `ready`, send continuous binary mono PCM16 little-endian at 16 kHz, including silence, ideally 640 bytes every 20 ms. Keep recording during playback. Use acoustic echo cancellation or headphones. Earshot implements WebRTC voice detection in Rust. It responds to any speaker. It confirms 100 ms of speech with 200 ms of pre-roll and ends after 500 ms of silence by default. Adjust `[vad]` for live sessions. Continuous speech is split at 60 seconds.
@@ -217,7 +238,7 @@ Build with `cargo build --release --locked --features livekit`. The Rust SDK dow
 
 ```sh
 soulsteads-voice --config examples/voice.toml livekit \
-  --caller alice --agent echo --stt-model moonshine-tiny --tts-model piper
+  --caller alice --agent echo --stt-model whisper-tiny.en --tts-model piper
 ```
 
 The Rust RTC client subscribes only to the named caller's microphone, publishes one speech track to the room, and clears the native queue on interruption. Use one caller per private room. Everyone subscribed to the output can hear the reply.
@@ -226,15 +247,17 @@ The Rust RTC client subscribes only to the named caller's microphone, publishes 
 
 ```sh
 cargo fmt --all -- --check
-cargo test --locked
-# After installing moonshine-tiny and piper in the default cache
-cargo test --locked local_audio_round_trip -- --ignored
+cargo test --workspace --locked
+# After installing whisper-tiny.en and piper in the default cache
+cargo test --release --locked local_audio_round_trip -- --ignored
+# On Unix with qwen3-asr and piper installed
+cargo test --release --locked qwen_audio_round_trip -- --ignored
 cargo clippy --locked --all-targets -- -D warnings
 # With optional SDK and WebRTC build dependencies
 cargo test --locked --all-features
 ```
 
-The Rust tests use temporary model directories, generated audio and loopback fixtures. To benchmark installed models, run `cargo run --release --locked --example compare -- --runs 5`. Supply multiple base URLs via `--urls` for a comparison. The previous Python reference is available at Git revision `a9f383f`.
+The Rust tests use temporary model directories, generated audio and loopback fixtures. To benchmark installed models, run `cargo run --release --locked --example compare -- --runs 5`. Supply multiple base URLs via `--urls` for a comparison. The workspace patch in `rust/tokenizer-regex` adapts the two regex methods used by tokenizers to fancy-regex. This avoids pulling a C implementation through additive dependency features. Run `cargo tree --locked --edges normal,build` to inspect the default graph.
 
 ## License
 

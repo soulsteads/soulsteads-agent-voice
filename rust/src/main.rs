@@ -1,14 +1,18 @@
+#![cfg_attr(not(feature = "neutts"), forbid(unsafe_code))]
+
 mod agents;
 mod audio;
+#[cfg(feature = "onnx")]
 mod cohere;
 mod docs;
 mod library;
 mod native;
+#[cfg(feature = "onnx")]
+mod onnx;
 mod realtime;
 mod remote;
 #[cfg(feature = "livekit")]
 mod room;
-#[cfg(feature = "python-sdks")]
 mod sdk;
 mod vad;
 
@@ -50,6 +54,9 @@ enum Command {
     Catalog,
     /// Download and verify one or more presets.
     Install {
+        /// Verify and import from a local model mirror instead of downloading.
+        #[arg(long)]
+        from: Option<PathBuf>,
         #[arg(required = true)]
         models: Vec<String>,
     },
@@ -95,14 +102,7 @@ struct Config {
     openai: OpenAISettings,
     threads: i32,
     agents: BTreeMap<String, agents::Agent>,
-    #[cfg(feature = "python-sdks")]
-    mlx: BTreeMap<String, sdk::Mlx>,
-    #[cfg(feature = "python-sdks")]
-    qwen_tts: BTreeMap<String, sdk::Qwen>,
-    #[cfg(feature = "python-sdks")]
-    whisper: BTreeMap<String, sdk::Whisper>,
-    #[cfg(feature = "python-sdks")]
-    neutts: bool,
+    local: BTreeMap<String, sdk::Spec>,
     servers: BTreeMap<String, remote::Server>,
     vad: vad::Settings,
     pocket_voices: BTreeMap<String, PathBuf>,
@@ -116,14 +116,7 @@ impl Default for Config {
             openai: OpenAISettings::default(),
             threads: 2,
             agents: Default::default(),
-            #[cfg(feature = "python-sdks")]
-            mlx: Default::default(),
-            #[cfg(feature = "python-sdks")]
-            qwen_tts: Default::default(),
-            #[cfg(feature = "python-sdks")]
-            whisper: Default::default(),
-            #[cfg(feature = "python-sdks")]
-            neutts: false,
+            local: Default::default(),
             servers: Default::default(),
             vad: Default::default(),
             pocket_voices: BTreeMap::new(),
@@ -131,9 +124,19 @@ impl Default for Config {
     }
 }
 #[derive(Deserialize)]
+struct Weight {
+    name: String,
+    url: String,
+    sha256: String,
+    size: u64,
+}
+#[derive(Deserialize)]
 struct Bundle {
+    #[serde(default)]
+    files: Vec<Weight>,
     task: String,
     directory: String,
+    #[serde(default)]
     sha256: String,
     title: String,
     publisher: String,
@@ -141,6 +144,7 @@ struct Bundle {
     archive_size: u64,
     family: String,
     #[serde(default)]
+    #[cfg(feature = "onnx")]
     model_file: String,
     #[serde(default)]
     language_hints: Vec<String>,
@@ -150,7 +154,6 @@ struct Service {
     models: IndexMap<String, Entry>,
     library: library::Library,
     http: reqwest::Client,
-    #[cfg(feature = "python-sdks")]
     adapters: BTreeMap<String, sdk::Adapter>,
 }
 type App = Arc<Service>;
@@ -199,8 +202,11 @@ impl Service {
             config.threads > 0 && matches!(config.provider.as_str(), "cpu" | "cuda" | "coreml"),
             "Invalid threads/provider"
         );
-        let bundles: IndexMap<String, Bundle> =
-            serde_json::from_str(include_str!("../../assets/models.json"))?;
+        let bundles = native::catalog()?;
+        ensure!(
+            config.provider == "cpu" || cfg!(feature = "onnx"),
+            "GPU provider requires a matching ONNX build"
+        );
         for (alias, target) in &config.openai.models {
             ensure!(
                 !alias.trim().is_empty()
@@ -222,31 +228,29 @@ impl Service {
         for agent in config.agents.values() {
             agent.validate()?;
         }
-        #[cfg(feature = "python-sdks")]
-        let (config, adapters) = {
-            let mut config = config;
-            let adapters = sdk::registry(&mut config)?;
-            for name in adapters.keys() {
-                ensure!(
-                    !bundles.contains_key(name)
-                        && !config.servers.contains_key(name)
-                        && !config.openai.models.contains_key(name),
-                    "Duplicate model {name}"
-                );
-            }
-            (config, adapters)
-        };
+        let adapters = sdk::registry(&config.local)?;
+        for name in adapters.keys() {
+            ensure!(
+                !bundles.contains_key(name)
+                    && !config.servers.contains_key(name)
+                    && !config.openai.models.contains_key(name),
+                "Duplicate model {name}"
+            );
+        }
         let mut models = IndexMap::new();
         for (name, mut b) in bundles {
-            if b.family == "whisper" && b.language_hints.is_empty() {
+            if matches!(b.family.as_str(), "whisper" | "rust-whisper")
+                && b.language_hints.is_empty()
+            {
                 b.language_hints = include_str!("../../assets/whisper-languages.txt")
                     .split_whitespace()
                     .map(String::from)
                     .collect();
-                if name == "whisper-large-v3-turbo" {
+                if name.ends_with("whisper-large-v3-turbo") {
                     b.language_hints.push("yue".into());
                 }
             }
+            #[cfg(feature = "onnx")]
             if b.family == "cohere-transcribe-2-nano" {
                 b.language_hints = cohere::LANGUAGES
                     .split_whitespace()
@@ -270,7 +274,6 @@ impl Service {
             config,
             models,
             http,
-            #[cfg(feature = "python-sdks")]
             adapters,
             library: Default::default(),
         })
@@ -296,7 +299,14 @@ impl Service {
             .ok()
             .and_then(|raw| serde_json::from_slice::<Value>(&raw).ok());
         if let Some(name) = saved.as_ref().and_then(|prefs| prefs[task].as_str()) {
-            self.check(name, task)?;
+            if self.check(name, task).is_err() {
+                return Err(Error(
+                    StatusCode::CONFLICT,
+                    format!(
+                        "Saved {task} model {name} unavailable. Select another model or use a build with the matching features and weights."
+                    ),
+                ));
+            }
             return Ok(name.to_owned());
         }
         self.models
@@ -307,7 +317,6 @@ impl Service {
     }
 
     fn configured_task(&self, name: &str) -> Option<&str> {
-        #[cfg(feature = "python-sdks")]
         if let Some(adapter) = self.adapters.get(name) {
             return Some(adapter.task());
         }
@@ -395,7 +404,7 @@ async fn models(State(app): State<App>) -> Json<Value> {
             }
         }
     }
-    #[cfg(feature = "python-sdks")]
+
     for (name, adapter) in &app.adapters {
         data.push(json!({"id":name,"object":"model","task":adapter.task(),"created":0,"owned_by":"local"}));
     }
@@ -432,16 +441,13 @@ async fn main() -> Result<()> {
     let config = match args.config {
         Some(path) => {
             let raw = std::fs::read_to_string(path)?;
-            #[cfg(not(feature = "python-sdks"))]
-            {
-                let table: toml::Table = toml::from_str(&raw)?;
-                ensure!(
-                    !["mlx", "qwen_tts", "whisper", "neutts"]
-                        .iter()
-                        .any(|key| table.contains_key(*key)),
-                    "This configuration uses optional SDKs. Build with --features python-sdks"
-                );
-            }
+            let table: toml::Table = toml::from_str(&raw)?;
+            ensure!(
+                !["mlx", "qwen_tts", "whisper", "neutts"]
+                    .iter()
+                    .any(|key| table.contains_key(*key)),
+                "Legacy SDK settings have been retired. Configure [local] model files or explicit [servers] endpoints. See README.md for migration."
+            );
             toml::from_str(&raw)?
         }
         None => Config::default(),
@@ -463,14 +469,15 @@ async fn main() -> Result<()> {
             }
             return Ok(());
         }
-        Some(Command::Install { models }) => {
+        Some(Command::Install { models, from }) => {
             for name in &models {
                 ensure!(app.models.contains_key(name), "Unknown preset {name}");
             }
             for name in models {
                 eprintln!("Installing {name}");
                 let app = app.clone();
-                spawn_blocking(move || library::install(&app, &name)).await??;
+                let source = from.clone();
+                spawn_blocking(move || library::install(&app, &name, source.as_deref())).await??;
             }
             return Ok(());
         }
@@ -523,7 +530,7 @@ mod tests {
         let service = Service::new(config)?;
         for (name, task, target) in [
             ("whisper-1", "stt", "whisper-base"),
-            ("tts-1", "tts", "piper-en-gb"),
+            ("tts-1", "tts", "piper"),
         ] {
             assert_eq!(
                 service.resolve(Some(name.into()), task).ok().as_deref(),
@@ -568,20 +575,17 @@ mod tests {
             ..Config::default()
         })?;
         assert!(service.resolve(None, "tts").is_err());
-        for key in ["piper", "piper-es"] {
+        for key in ["whisper-tiny.en", "whisper-base", "piper"] {
             std::fs::create_dir(dir.join(&service.models[key].bundle.directory))?;
         }
         assert_eq!(service.resolve(None, "tts").ok().as_deref(), Some("piper"));
         let file = dir.join("defaults.json");
-        std::fs::write(
-            &file,
-            r#"{"tts":"piper-es","stt":"cohere-transcribe-2-nano"}"#,
-        )?;
+        std::fs::write(&file, r#"{"tts":"missing-voice","stt":"whisper-base"}"#)?;
         assert_eq!(
-            service.resolve(None, "tts").ok().as_deref(),
-            Some("piper-es")
+            service.resolve(None, "stt").ok().as_deref(),
+            Some("whisper-base")
         );
-        assert!(service.resolve(None, "stt").is_err());
+        assert!(service.resolve(None, "tts").is_err());
         assert_eq!(
             service.resolve(Some("piper".into()), "tts").ok().as_deref(),
             Some("piper")

@@ -1,12 +1,15 @@
-[whisper.whisper-turbo-cuda]
-model = "turbo"
-device = "cuda"
-compute_type = "float16"
+# Build with --features cuda and a GPU-enabled Sherpa/ONNX Runtime.
+provider = "cuda"
 
-[qwen_tts.qwen3-tts]
+[openai.models]
+whisper-turbo-cuda = "whisper-large-v3-turbo"
+
+# A separately served CUDA model. See candle.toml for local CPU inference.
+[servers.qwen3-tts]
+task = "tts"
 model = "Qwen/Qwen3-TTS-12Hz-0.6B-CustomVoice"
-device = "cuda:0"
-speaker = "Vivian"
+base_url = "http://127.0.0.1:8101/v1"
+voice = "Vivian"
 
 # Use the served model ID, including any quantization suffix.
 [servers."nemotron-3.5-transcribe-30b"]

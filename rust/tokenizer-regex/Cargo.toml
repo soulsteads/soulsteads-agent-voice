@@ -1,0 +1,11 @@
+# Workspace-only compatibility layer for the two methods used by tokenizers.
+# No part of the upstream C regex library is compiled or distributed.
+[package]
+name = "onig"
+version = "6.5.3"
+edition = "2024"
+license = "Apache-2.0"
+publish = false
+
+[dependencies]
+fancy-regex = "0.17"
