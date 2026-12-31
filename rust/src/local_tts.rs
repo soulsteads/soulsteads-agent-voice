@@ -155,7 +155,7 @@ pub fn pocket(path: &Path, device: AudioDevice, packed_q8: bool) -> Result<Box<d
         packed = packed_q8 && layout.dtype == candle_core::quantized::GgmlDType::Q8_0;
         gguf_reader = Some(file);
     }
-    match device.open()? {
+    match device.open()?.for_weights(packed)? {
         Hardware::Cpu if packed => {
             PocketModel::<xn::quantized::Q80F32>::load(path, &xn::CPU, gguf_reader)
         }
@@ -168,11 +168,11 @@ pub fn pocket(path: &Path, device: AudioDevice, packed_q8: bool) -> Result<Box<d
         }
         #[cfg(feature = "audio-cuda")]
         Hardware::Cuda(d) => PocketModel::<Unquantized<f32, _>>::load(path, &d, gguf_reader),
-        #[cfg(feature = "webgpu")]
+        #[cfg(any(feature = "webgpu", feature = "vulkan"))]
         Hardware::Webgpu(d) if packed => {
             PocketModel::<xn::webgpu_backend::quantization::Q8F32>::load(path, &d, gguf_reader)
         }
-        #[cfg(feature = "webgpu")]
+        #[cfg(any(feature = "webgpu", feature = "vulkan"))]
         Hardware::Webgpu(d) => PocketModel::<Unquantized<f32, _>>::load(path, &d, gguf_reader),
         #[cfg(all(feature = "metal", target_os = "macos"))]
         Hardware::Metal(d) if packed => {

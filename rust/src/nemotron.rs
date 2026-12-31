@@ -4,7 +4,12 @@
 use anyhow::{Context, Result, ensure};
 use candle_core::{Device, quantized::GgmlDType};
 use rustfft::{Fft, FftPlanner, num_complex::Complex32};
-use std::{collections::HashMap, io::Seek, path::Path, sync::Arc};
+use std::{
+    collections::{HashMap, HashSet},
+    io::Seek,
+    path::Path,
+    sync::Arc,
+};
 
 const WIDTH: usize = 1024;
 const HIDDEN: usize = 640;
@@ -23,6 +28,45 @@ struct Weights {
 }
 
 impl Weights {
+    // Load grouped projections once. Leave mixed-precision groups on the
+    // individual path so a packed loader never requantizes a dense matrix.
+    fn load_groups(
+        &mut self,
+        index: usize,
+        gg: &candle_core::quantized::gguf_file::Content,
+        checkpoint: &dyn crate::accelerator::Checkpoint,
+        packed: bool,
+        loaded: &mut HashSet<String>,
+    ) -> Result<()> {
+        for (name, components) in [
+            ("feed_forward1", &["linear1", "linear2"][..]),
+            ("feed_forward2", &["linear1", "linear2"][..]),
+            ("self_attn", &["linear_q", "linear_k", "linear_v"][..]),
+        ] {
+            let prefix = format!("encoder.layers.{index}.{name}");
+            let key = |part: &str| format!("{prefix}.{part}.weight");
+            if !components.iter().all(|part| {
+                gg.tensor_infos.get(&key(part)).is_some_and(|info| {
+                    info.shape.rank() == 2 && (!packed || info.ggml_dtype == GgmlDType::Q8_0)
+                })
+            }) {
+                continue;
+            }
+            let op = if name == "self_attn" {
+                checkpoint.qkv(&prefix, WIDTH)?
+            } else {
+                let hidden = gg.tensor_infos[&key("linear1")].shape.dims()[0];
+                checkpoint.feed_forward(&prefix, WIDTH, hidden)?
+            };
+            self.matrices.insert(name.into(), op);
+            for part in components {
+                loaded.insert(key(part));
+                loaded.insert(format!("{prefix}.{part}.bias"));
+            }
+        }
+        Ok(())
+    }
+
     fn get(&self, key: &str) -> Result<&[f32]> {
         Ok(self
             .vectors
@@ -77,12 +121,12 @@ impl Engine {
         device: crate::accelerator::AudioDevice,
         packed_q8: bool,
     ) -> Result<Self> {
-        let hardware = device.open()?;
+        let hardware = device.open()?.for_weights(packed_q8)?;
         let mut file = crate::gguf::Reader::open(path)?;
         let (layout, gg) = crate::gguf::Layout::read(&mut file)?;
         ensure!(layout.family == "rust-nemotron", "Expected Nemotron GGUF");
         file.rewind()?;
-        let checkpoint = hardware.checkpoint(file)?;
+        let checkpoint = hardware.checkpoint(packed_q8, file)?;
         let strings = |name: &str| -> Result<Vec<String>> {
             gg.metadata
                 .get(name)
@@ -103,7 +147,21 @@ impl Engine {
         }
         let mut weights = Weights::default();
         let mut layers: Vec<_> = (0..LAYERS).map(|_| Weights::default()).collect();
-        let mut keys: Vec<_> = gg.tensor_infos.keys().collect();
+        use crate::accelerator::AudioDevice;
+        let mut loaded = HashSet::new();
+        if matches!(
+            device,
+            AudioDevice::Cuda | AudioDevice::Vulkan | AudioDevice::Webgpu
+        ) {
+            for (index, layer) in layers.iter_mut().enumerate() {
+                layer.load_groups(index, &gg, checkpoint.as_ref(), packed_q8, &mut loaded)?;
+            }
+        }
+        let mut keys: Vec<_> = gg
+            .tensor_infos
+            .keys()
+            .filter(|k| !loaded.contains(*k))
+            .collect();
         keys.sort_by_key(|k| gg.tensor_infos[*k].offset);
         for key in keys {
             let info = &gg.tensor_infos[key];
@@ -306,10 +364,20 @@ struct Cache {
 
 impl Cache {
     fn attention(&mut self, w: &Weights, x: &[f32]) -> Result<Vec<f32>> {
-        let q = w.linear("self_attn.linear_q", x)?;
         let previous = self.keys.len() / WIDTH;
-        self.keys.extend(w.linear("self_attn.linear_k", x)?);
-        self.values.extend(w.linear("self_attn.linear_v", x)?);
+        let q = if let Some(qkv) = w.matrices.get("self_attn") {
+            let (mut planes, _) = qkv.apply(x)?;
+            ensure!(planes.len() == 3 * x.len(), "Invalid attention projection");
+            self.keys.extend_from_slice(&planes[x.len()..2 * x.len()]);
+            self.values.extend_from_slice(&planes[2 * x.len()..]);
+            planes.truncate(x.len());
+            planes
+        } else {
+            let q = w.linear("self_attn.linear_q", x)?;
+            self.keys.extend(w.linear("self_attn.linear_k", x)?);
+            self.values.extend(w.linear("self_attn.linear_v", x)?);
+            q
+        };
         let len = self.keys.len() / WIDTH;
         let pos = w.get("relative")?;
         let u = w.get("self_attn.pos_bias_u")?;
@@ -373,6 +441,9 @@ impl Cache {
     fn block(&mut self, w: &Weights, mut x: Vec<f32>) -> Result<Vec<f32>> {
         let ff = |n: u8, x: &[f32]| -> Result<Vec<f32>> {
             let norm = w.norm(&format!("norm_feed_forward{n}"), x)?;
+            if let Some(ff) = w.matrices.get(&format!("feed_forward{n}")) {
+                return Ok(ff.apply(&norm)?.0);
+            }
             let mut hidden = w.linear(&format!("feed_forward{n}.linear1"), &norm)?;
             silu(&mut hidden);
             w.linear(&format!("feed_forward{n}.linear2"), &hidden)

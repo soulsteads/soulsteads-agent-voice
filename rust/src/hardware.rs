@@ -7,7 +7,15 @@ use serde_json::{Value, json};
 
 // Exercise the same packed checkpoint loader as Nemotron, including the
 // single-frame and batched kernels. No installed weights are required.
-pub fn probe_q8(hw: &Hardware) -> Result<()> {
+pub fn probe_packed(hw: &Hardware) -> Result<()> {
+    #[cfg(feature = "vulkan")]
+    if let Hardware::Vulkan(device) = hw {
+        return probe_q8(&Hardware::Vulkan(device.clone()).for_weights(true)?);
+    }
+    probe_q8(hw)
+}
+
+fn probe_q8(hw: &Hardware) -> Result<()> {
     use candle_core::quantized::{GgmlDType, QTensor, gguf_file};
     let values: Vec<f32> = (0..8 * 64)
         .map(|i| if (i / 64 + i % 64) % 2 == 0 { 1. } else { -1. })
@@ -17,7 +25,7 @@ pub fn probe_q8(hw: &Hardware) -> Result<()> {
     let mut file = std::io::Cursor::new(Vec::new());
     gguf_file::write(&mut file, &[], &[("projection.weight", &packed)])?;
     file.set_position(0);
-    let weight = hw.checkpoint(file)?.q8("projection", 8, 64)?;
+    let weight = hw.checkpoint(true, file)?.q8("projection", 8, 64)?;
     for frames in [1, 4, 17] {
         let x: Vec<f32> = (0..frames * 64)
             .map(|i| if i % 64 == i / 64 { 1. } else { 0. })
@@ -53,26 +61,31 @@ fn software_adapter(name: &str) -> bool {
     .any(|s| name.contains(s))
 }
 
-// Try each driver at most once when constructing the service. Explicit device
+// Try each driver and precision at most once when constructing the service. Explicit device
 // requests bypass detection, including deliberate use of software adapters.
 #[derive(Default)]
 pub struct Selector {
-    checked: Vec<(AudioDevice, bool)>,
+    checked: Vec<(AudioDevice, bool, bool)>,
 }
 
 impl Selector {
-    pub fn resolve(&mut self, selected: AudioDevice, family: &str) -> AudioDevice {
+    pub fn resolve(&mut self, selected: AudioDevice, family: &str, packed: bool) -> AudioDevice {
         if selected != AudioDevice::Auto {
             return selected;
         }
-        self.choose(family, |device| {
+        self.choose(family, packed, |device| {
             device.validate().is_ok()
-                && std::panic::catch_unwind(|| audio_probe(device))
+                && std::panic::catch_unwind(|| audio_probe(device, packed))
                     .is_ok_and(|result| result.is_ok_and(|name| !software_adapter(&name)))
         })
     }
 
-    fn choose(&mut self, family: &str, check: impl Fn(AudioDevice) -> bool) -> AudioDevice {
+    fn choose(
+        &mut self,
+        family: &str,
+        packed: bool,
+        check: impl Fn(AudioDevice) -> bool,
+    ) -> AudioDevice {
         use AudioDevice::*;
         if !matches!(family, "rust-phonon" | "rust-nemotron" | "rust-pocket") {
             return Cpu;
@@ -81,11 +94,15 @@ impl Selector {
             if device == Webgpu && family == "rust-phonon" {
                 continue;
             }
-            let ok = match self.checked.iter().find(|(d, _)| *d == device) {
-                Some((_, ok)) => *ok,
+            let ok = match self
+                .checked
+                .iter()
+                .find(|(d, p, _)| *d == device && *p == packed)
+            {
+                Some((_, _, ok)) => *ok,
                 None => {
                     let ok = check(device);
-                    self.checked.push((device, ok));
+                    self.checked.push((device, packed, ok));
                     ok
                 }
             };
@@ -97,7 +114,7 @@ impl Selector {
     }
 }
 
-fn audio_probe(device: AudioDevice) -> Result<String> {
+fn audio_probe(device: AudioDevice, packed: bool) -> Result<String> {
     let hw = device.open()?;
     let w = Tensor::new(&[[1f32, 2., 3.], [4., 5., 6.]], &Device::Cpu)?;
     let matrix = hw.upload(w)?;
@@ -106,8 +123,8 @@ fn audio_probe(device: AudioDevice) -> Result<String> {
         rows == 2 && values == [-2., -2., 7., 16.],
         "Audio projection returned incorrect values"
     );
-    if device != AudioDevice::Vulkan {
-        probe_q8(&hw)?;
+    if packed {
+        probe_packed(&hw)?;
     }
     Ok(match hw {
         Hardware::Cpu => "CPU".into(),
@@ -115,7 +132,7 @@ fn audio_probe(device: AudioDevice) -> Result<String> {
         Hardware::Cuda(d) => xn::Backend::name(&d),
         #[cfg(feature = "vulkan")]
         Hardware::Vulkan(d) => xn::Backend::name(&d),
-        #[cfg(feature = "webgpu")]
+        #[cfg(any(feature = "webgpu", feature = "vulkan"))]
         Hardware::Webgpu(d) => xn::Backend::name(&d),
         #[cfg(all(feature = "metal", target_os = "macos"))]
         Hardware::Metal(d) => xn::Backend::name(&d),
@@ -163,8 +180,13 @@ pub fn report(probe: bool) -> Value {
         AudioDevice::Metal,
     ]
     .map(|device| {
-        let mut item = inspect(device, device.validate(), probe, || audio_probe(device));
-        item["packed_q8_0"] = json!(device.validate().is_ok() && device != AudioDevice::Vulkan);
+        let mut item = inspect(device, device.validate(), probe, || {
+            audio_probe(device, true)
+        });
+        item["packed_q8_0"] = json!(device.validate().is_ok());
+        if device == AudioDevice::Vulkan && device.validate().is_ok() {
+            item["packed_runtime"] = json!("wgpu-vulkan");
+        }
         if let Some(name) = item["probe"]["adapter"].as_str() {
             item["probe"]["software"] = json!(software_adapter(name));
         }
@@ -212,6 +234,9 @@ pub fn inventory(app: &crate::Service, probe: bool) -> Value {
         let mut row = json!({"device":entry.device});
         if let Some(enabled) = entry.q8_policy() {
             row["packed_q8"] = json!(enabled);
+            if enabled && entry.device == AudioDevice::Vulkan {
+                row["packed_runtime"] = json!("wgpu-vulkan");
+            }
             let root = app.config.model_dir.join(&entry.bundle.directory);
             row["q8_0"] = entry
                 .weights(&root)
@@ -274,17 +299,37 @@ mod tests {
     }
 
     #[test]
+    fn failed_packed_probe_does_not_disable_dense_vulkan() {
+        use AudioDevice::*;
+        let mut selector = Selector::default();
+        assert_eq!(selector.choose("rust-nemotron", true, |_| false), Cpu);
+        assert_eq!(
+            selector.choose("rust-nemotron", false, |d| d == Vulkan),
+            Vulkan
+        );
+    }
+
+    #[test]
     fn auto_selects_per_model_and_checks_each_backend_once() {
         use AudioDevice::*;
         let mut selector = Selector::default();
-        assert_eq!(selector.choose("rust-pocket", |d| d == Webgpu), Webgpu);
         assert_eq!(
-            selector.choose("rust-nemotron", |_| panic!("duplicate probe")),
+            selector.choose("rust-pocket", true, |d| d == Webgpu),
             Webgpu
         );
-        assert_eq!(selector.choose("rust-phonon", |d| d == Vulkan), Vulkan);
-        assert_eq!(selector.resolve(Cpu, "rust-pocket"), Cpu);
-        assert_eq!(Selector::default().choose("rust-pocket", |_| false), Cpu);
+        assert_eq!(
+            selector.choose("rust-nemotron", true, |_| panic!("duplicate probe")),
+            Webgpu
+        );
+        assert_eq!(
+            selector.choose("rust-phonon", false, |d| d == Vulkan),
+            Vulkan
+        );
+        assert_eq!(selector.resolve(Cpu, "rust-pocket", true), Cpu);
+        assert_eq!(
+            Selector::default().choose("rust-pocket", true, |_| false),
+            Cpu
+        );
         assert!(software_adapter("WebGPU (llvmpipe)"));
         assert!(!software_adapter("Vulkan (AMD Radeon)"));
     }
@@ -319,7 +364,7 @@ mod tests {
 
     #[test]
     fn cpu_probes_compute_and_read_back() -> Result<()> {
-        audio_probe(AudioDevice::Cpu)?;
+        audio_probe(AudioDevice::Cpu, true)?;
         candle_probe(CandleDevice::Cpu)?;
         Ok(())
     }

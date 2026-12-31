@@ -4,7 +4,7 @@
 )]
 #![cfg_attr(all(feature = "gguf-mmap", not(feature = "neutts")), deny(unsafe_code))]
 // wgpu adapter types require deeper Send/Sync trait resolution in Axum.
-#![cfg_attr(feature = "webgpu", recursion_limit = "256")]
+#![cfg_attr(any(feature = "webgpu", feature = "vulkan"), recursion_limit = "256")]
 
 mod accelerator;
 mod agents;
@@ -297,14 +297,16 @@ impl Service {
                     .collect();
             }
             let spec = config.gguf.get(&name);
+            let packed_q8 = spec.and_then(|s| s.packed_q8).unwrap_or(config.packed_q8);
+            let needs_packed = packed_q8
+                && (b.family == "rust-nemotron" || (b.family == "rust-pocket" && spec.is_some()));
             let device = selector.resolve(
                 config
                     .audio_device
                     .for_model(&b.family, spec.and_then(|s| s.device))?,
                 &b.family,
+                needs_packed,
             );
-            let packed_q8 = spec.and_then(|s| s.packed_q8).unwrap_or(config.packed_q8)
-                && device != AudioDevice::Vulkan;
             models.insert(
                 name,
                 Entry {

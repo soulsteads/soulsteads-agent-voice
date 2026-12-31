@@ -179,7 +179,7 @@ Read the response as 24 kHz mono signed little-endian PCM16. HTTP chunk boundari
 
 ### NVIDIA Nemotron 3.5 ASR Streaming 0.6B
 
-The default Rust build accepts `nemotron-3.5-asr-streaming-0.6b`. An ONNX-enabled build uses `rust-nemotron-3.5-asr-streaming-0.6b` for the same Rust engine. This is a local recognizer distinct from the separately hosted Transcribe 30B model. Use the [NVIDIA model card](https://huggingface.co/nvidia/nemotron-3.5-asr-streaming-0.6b) to review its license and the quality tiers for 40 locales. The installer verifies NVIDIA’s 742 MB Q8_0 GGUF at a pinned revision. Weights expand to FP32 for CPU inference, so allow several GB of RAM. No NeMo, Python, ONNX Runtime or external process is used.
+The default Rust build accepts `nemotron-3.5-asr-streaming-0.6b`. An ONNX-enabled build uses `rust-nemotron-3.5-asr-streaming-0.6b` for the same Rust engine. This is a local recognizer distinct from the separately hosted Transcribe 30B model. Use the [NVIDIA model card](https://huggingface.co/nvidia/nemotron-3.5-asr-streaming-0.6b) to review its license and the quality tiers for 40 locales. The installer verifies NVIDIA’s 742 MB Q8_0 GGUF at a pinned revision. Eligible CPU projections stay packed by default. Allow several GB of RAM if you choose FP32. No NeMo, Python, ONNX Runtime or external process is used.
 
 With the HTTPS build, install the model and start the server. For an offline build, use **Get files** and the import command in the library.
 
@@ -299,7 +299,9 @@ Register the resulting path under `[gguf.pocket-local]` in your TOML. Use `souls
 
 #### Packed weights and checkpoint loading
 
-By default, Nemotron and Pocket TTS keep eligible Q8_0 linear layers packed on CPU, CUDA, Metal and WebGPU. The native Vulkan backend uses FP32. WebGPU can use a Vulkan driver on Linux. CUDA and Metal kernels may use temporary dense weights for large batches. Nemotron still computes features, maintains the streaming state and searches the RNN-T vocabulary on CPU. The Pocket codec and voice caches remain in floating point. Safetensors presets are unchanged.
+By default, Nemotron and Pocket TTS keep eligible Q8_0 linear layers packed on CPU, CUDA, Vulkan, Metal and WebGPU. Pocket on CUDA and large batches on Metal may use temporary dense weights. Nemotron still computes features, maintains the streaming state and searches the RNN-T vocabulary on CPU. The Pocket codec and voice caches remain in floating point. Safetensors presets are unchanged.
+
+On CUDA, Vulkan and WebGPU, Nemotron groups each feed-forward pair with its biases and SiLU activation. The query, key and value projections share an input upload and return together. For a layer with both feed-forward pairs and all three attention projections eligible, these seven projections take three host round trips. Mixed-precision groups retain independent projections when packing is enabled. CUDA also splits long Q8_0 position projections into tiles of up to 16 rows on the device to avoid an FP32 copy of the weight.
 
 Use `packed_q8 = false` at the top of the TOML or within a Nemotron or Pocket `[gguf.name]` section to expand those matrices to FP32. A per-model setting overrides the global default. Packed weights reduce memory use. Dense weights can be faster on CPUs without optimized integer kernels. Compare warm requests on your device before choosing a configuration. Differences in arithmetic can change the transcript or generated audio.
 
@@ -372,7 +374,11 @@ audio_device = "vulkan"
 | `cargo build --locked --release --features candle-cuda,candle-tts` | Same toolkit, plus a BF16-capable GPU for speech synthesis. |
 | `cargo build --locked --release --features audio-cuda,vulkan` | Both toolchains. Select the device through TOML. |
 
-Add `https` to the feature list for in-app downloads. Vulkan uses the first preferred compute device and may select a software driver. Set `XN_VULKAN_DEVICE` to choose a different device index. CUDA uses device zero after `CUDA_VISIBLE_DEVICES` filtering. Accelerator memory usage can exceed the GGUF file size. Expanding Nemotron to FP32 requires several GB. Measure latency on the deployment machine, especially for small batches that transfer intermediate results between host and device.
+The `vulkan` feature includes packed kernels through wgpu. For packed Nemotron and Pocket GGUF models, Voice checks that wgpu selected Vulkan and that its adapter name matches the native Vulkan selection. The hardware report labels this path `wgpu-vulkan`. FP32 and Phonon continue to use the direct Vulkan backend. A separate `webgpu` feature enables the explicit `audio_device = "webgpu"` option.
+
+Vulkan may select a software driver. On a multi-GPU host, set `XN_VULKAN_DEVICE` and `XN_WEBGPU_DEVICE` to the indices of the desired GPU in each runtime. Enumeration order can differ, and identical adapter names cannot distinguish two cards of the same model. If the backend or name check fails, align the selections or set `packed_q8 = false`. CUDA uses device zero after `CUDA_VISIBLE_DEVICES` filtering. For a combined build, set `audio_device = "cuda"` globally and `device = "vulkan"` on a specific GGUF entry to split models between backends.
+
+Add `https` to the feature list for in-app downloads. Accelerator memory usage can exceed the GGUF file size. Expanding Nemotron to FP32 requires several GB. Measure latency on the deployment machine, especially for small batches that transfer intermediate results between host and device.
 
 ### ONNX GPU providers and additional voices
 

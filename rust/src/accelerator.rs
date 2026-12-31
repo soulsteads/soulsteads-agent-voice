@@ -78,28 +78,62 @@ pub enum Hardware {
     Cuda(xn::CudaDevice),
     #[cfg(feature = "vulkan")]
     Vulkan(xn::VulkanDevice),
-    #[cfg(feature = "webgpu")]
+    #[cfg(any(feature = "vulkan", feature = "webgpu"))]
     Webgpu(xn::WebGpuDevice),
     #[cfg(all(feature = "metal", target_os = "macos"))]
     Metal(voice_metal::MetalDevice),
 }
 
+#[cfg(feature = "vulkan")]
+fn vulkan_q8(native: &xn::VulkanDevice) -> Result<xn::WebGpuDevice> {
+    use xn::Backend;
+    let packed = xn::WebGpuDevice::new(0)?;
+    verify_vulkan_adapter(&native.name(), &packed.name())?;
+    Ok(packed)
+}
+
+#[cfg(feature = "vulkan")]
+fn verify_vulkan_adapter(name: &str, packed: &str) -> Result<()> {
+    let adapter = name
+        .strip_prefix("Vulkan (")
+        .and_then(|s| s.strip_suffix(')'))
+        .ok_or_else(|| anyhow::anyhow!("Cannot identify Vulkan adapter {name}"))?;
+    ensure!(
+        packed == format!("WebGPU ({adapter} (Vulkan))"),
+        "Packed Vulkan requires {name}, found {packed}. Align XN_WEBGPU_DEVICE with XN_VULKAN_DEVICE or set packed_q8=false"
+    );
+    Ok(())
+}
+
 // Keep ASR projection weights resident. The RNN-T search, feature extraction
 // and streaming caches stay on the host and remain independent per caller.
 pub enum Matrix {
-    Packed(Box<Projection>),
+    DeviceOp(Box<Projection>),
     Cpu(candle_core::Tensor),
     #[cfg(feature = "audio-cuda")]
     Cuda(xn::Tensor<f32, xn::CudaDevice>),
     #[cfg(feature = "vulkan")]
     Vulkan(xn::Tensor<f32, xn::VulkanDevice>),
-    #[cfg(feature = "webgpu")]
+    #[cfg(any(feature = "vulkan", feature = "webgpu"))]
     Webgpu(xn::Tensor<f32, xn::WebGpuDevice>),
     #[cfg(all(feature = "metal", target_os = "macos"))]
     Metal(xn::Tensor<f32, voice_metal::MetalDevice>),
 }
 
 impl Hardware {
+    // xn's ash backend only accepts dense matrices. Its packed kernels use
+    // wgpu. Never satisfy an explicit Vulkan request with a GL/Metal adapter.
+    pub fn for_weights(self, packed: bool) -> Result<Self> {
+        #[cfg(feature = "vulkan")]
+        if let Self::Vulkan(ref native) = self
+            && packed
+        {
+            return Ok(Self::Webgpu(vulkan_q8(native)?));
+        }
+        let _ = packed;
+        Ok(self)
+    }
+
     pub fn upload(&self, weight: candle_core::Tensor) -> Result<Matrix> {
         let weight = weight.flatten_from(1)?;
         match self {
@@ -108,7 +142,7 @@ impl Hardware {
             Self::Cuda(d) => Ok(Matrix::Cuda(upload(&weight, d)?)),
             #[cfg(feature = "vulkan")]
             Self::Vulkan(d) => Ok(Matrix::Vulkan(upload(&weight, d)?)),
-            #[cfg(feature = "webgpu")]
+            #[cfg(any(feature = "vulkan", feature = "webgpu"))]
             Self::Webgpu(d) => Ok(Matrix::Webgpu(upload(&weight, d)?)),
             #[cfg(all(feature = "metal", target_os = "macos"))]
             Self::Metal(d) => Ok(Matrix::Metal(upload(&weight, d)?)),
@@ -149,7 +183,7 @@ fn project<B: xn::Backend>(weight: &xn::Tensor<f32, B>, x: &[f32]) -> Result<(Ve
 impl Matrix {
     pub fn apply(&self, x: &[f32]) -> Result<(Vec<f32>, usize)> {
         match self {
-            Self::Packed(run) => run(x),
+            Self::DeviceOp(run) => run(x),
             Self::Cpu(w) => {
                 let (cols, rows) = w.dims2()?;
                 ensure!(
@@ -163,7 +197,7 @@ impl Matrix {
             Self::Cuda(w) => project(w, x),
             #[cfg(feature = "vulkan")]
             Self::Vulkan(w) => project(w, x),
-            #[cfg(feature = "webgpu")]
+            #[cfg(any(feature = "vulkan", feature = "webgpu"))]
             Self::Webgpu(w) => project(w, x),
             #[cfg(all(feature = "metal", target_os = "macos"))]
             Self::Metal(w) => project(w, x),
@@ -175,17 +209,97 @@ impl Matrix {
 // variable builder or host-side copies of GPU weights in the model cache.
 type Projection = dyn Fn(&[f32]) -> Result<(Vec<f32>, usize)> + Send + Sync;
 
+// An operation has a single host input and output. Intermediate tensors
+// stay on the backend, including bias and activation results.
+fn device_op<B: xn::Backend>(
+    device: &B,
+    cols: usize,
+    rows: usize,
+    run: impl Fn(&xn::Tensor<f32, B>) -> xn::Result<xn::Tensor<f32, B>> + Send + Sync + 'static,
+) -> Matrix {
+    let device = device.clone();
+    Matrix::DeviceOp(Box::new(move |x| {
+        ensure!(
+            cols > 0 && !x.is_empty() && x.len().is_multiple_of(cols),
+            "Invalid projection dimensions"
+        );
+        let frames = x.len() / cols;
+        let input = xn::Tensor::from_vec(x.to_vec(), (frames, cols), &device)?;
+        let result = run(&input)?;
+        ensure!(
+            result.elem_count() == frames * rows,
+            "Invalid projection output"
+        );
+        Ok((result.to_vec()?, rows))
+    }))
+}
+
+struct Linear<Q: xn::BackendQ<T = f32>> {
+    weight: Q::LinearQ,
+    bias: Option<xn::Tensor<f32, Q::B>>,
+}
+
+impl<Q: xn::BackendQ<T = f32>> Linear<Q> {
+    fn load(path: xn::nn::Path<Q::B>, cols: usize, rows: usize) -> Result<Self> {
+        let bias = if path.contains("bias") {
+            Some(path.tensor("bias", (rows,))?)
+        } else {
+            None
+        };
+        Ok(Self {
+            weight: Q::linear_load(path, cols, rows)?,
+            bias,
+        })
+    }
+
+    fn apply(&self, x: &xn::Tensor<f32, Q::B>) -> xn::Result<xn::Tensor<f32, Q::B>> {
+        use xn::ModuleT;
+        let y = self.weight.forward(x)?;
+        match &self.bias {
+            None => Ok(y),
+            Some(bias) => y.broadcast_add(bias),
+        }
+    }
+}
+
 pub trait Checkpoint {
+    fn feed_forward(&self, name: &str, width: usize, hidden: usize) -> Result<Matrix>;
+    fn qkv(&self, name: &str, width: usize) -> Result<Matrix>;
     fn dense(&self, key: &str) -> Result<Vec<f32>>;
     fn q8(&self, name: &str, rows: usize, cols: usize) -> Result<Matrix>;
 }
 
-struct Weights<Q: xn::BackendQ>(xn::nn::Path<Q::B>);
+struct Weights<Q: xn::BackendQ> {
+    root: xn::nn::Path<Q::B>,
+    tile_q8: bool,
+}
+
+// xn 0.2.17's CUDA Q8_0 kernels accept up to 16 input rows. A larger
+// projection (notably Nemotron's 60 relative positions) otherwise expands
+// the entire weight for cuBLAS. Split and reassemble on-device.
+fn tiled_q8<B: xn::Backend>(
+    input: &xn::Tensor<f32, B>,
+    project: impl Fn(&xn::Tensor<f32, B>) -> xn::Result<xn::Tensor<f32, B>>,
+) -> xn::Result<xn::Tensor<f32, B>> {
+    const ROWS: usize = 16;
+    let (frames, _) = input.dims2()?;
+    if frames <= ROWS {
+        return project(input);
+    }
+    let mut tiles = Vec::with_capacity(frames.div_ceil(ROWS));
+    for start in (0..frames).step_by(ROWS) {
+        let slice = input
+            .narrow(0, start..(start + ROWS).min(frames))?
+            .contiguous()?;
+        tiles.push(project(&slice)?);
+    }
+    xn::Tensor::cat(&tiles.iter().collect::<Vec<_>>(), 0)
+}
 
 impl<Q: xn::BackendQ<T = f32>> Checkpoint for Weights<Q> {
     fn dense(&self, key: &str) -> Result<Vec<f32>> {
         Ok(self
-            .0
+            .root
             .qtensor(key)?
             .ok_or_else(|| anyhow::anyhow!("Missing {key}"))?
             .dequantize()?)
@@ -197,22 +311,42 @@ impl<Q: xn::BackendQ<T = f32>> Checkpoint for Weights<Q> {
             rows > 0 && cols > 0 && cols.is_multiple_of(32),
             "Invalid Q8_0 matrix"
         );
-        let device = self.0.device().clone();
-        let linear = Q::linear_load(self.0.pp(name), cols, rows)?;
-        Ok(Matrix::Packed(Box::new(move |x| {
-            ensure!(
-                !x.is_empty() && x.len().is_multiple_of(cols),
-                "Invalid projection dimensions"
-            );
-            let input = xn::Tensor::from_vec(x.to_vec(), (x.len() / cols, cols), &device)?;
-            Ok((linear.forward(&input)?.to_vec()?, rows))
-        })))
+        let linear = Q::linear_load(self.root.pp(name), cols, rows)?;
+        let tile = self.tile_q8;
+        Ok(device_op(self.root.device(), cols, rows, move |input| {
+            if tile {
+                tiled_q8(input, |x| linear.forward(x))
+            } else {
+                linear.forward(input)
+            }
+        }))
+    }
+
+    fn feed_forward(&self, name: &str, width: usize, hidden: usize) -> Result<Matrix> {
+        let path = self.root.pp(name);
+        let expand = Linear::<Q>::load(path.pp("linear1"), width, hidden)?;
+        let reduce = Linear::<Q>::load(path.pp("linear2"), hidden, width)?;
+        Ok(device_op(path.device(), width, width, move |x| {
+            let activated = expand.apply(x)?.silu()?;
+            reduce.apply(&activated)
+        }))
+    }
+
+    fn qkv(&self, name: &str, width: usize) -> Result<Matrix> {
+        let path = self.root.pp(name);
+        let load = |key| Linear::<Q>::load(path.pp(key), width, width);
+        let (q, k, v) = (load("linear_q")?, load("linear_k")?, load("linear_v")?);
+        Ok(device_op(path.device(), width, 3 * width, move |x| {
+            // Concatenate whole planes, preserving frame order within each.
+            xn::Tensor::cat(&[&q.apply(x)?, &k.apply(x)?, &v.apply(x)?], 0)
+        }))
     }
 }
 
 impl Hardware {
     pub fn checkpoint(
         &self,
+        packed: bool,
         reader: impl xn::nn::var_builder::Reader + 'static,
     ) -> Result<Box<dyn Checkpoint>> {
         fn load<Q: xn::BackendQ<T = f32>>(
@@ -220,13 +354,31 @@ impl Hardware {
             device: Q::B,
         ) -> Result<Box<dyn Checkpoint>> {
             let root = xn::nn::VB::load_gguf(reader, device)?.root();
-            Ok(Box::new(Weights::<Q>(root)))
+            Ok(Box::new(Weights::<Q> {
+                root,
+                tile_q8: false,
+            }))
         }
+        let _ = packed;
         match self {
             Self::Cpu => load::<xn::quantized::Q80F32>(reader, xn::CPU),
             #[cfg(feature = "audio-cuda")]
-            Self::Cuda(d) => load::<xn::cuda_backend::q8::Q8<f32>>(reader, d.clone()),
-            #[cfg(feature = "webgpu")]
+            Self::Cuda(d) if !packed => {
+                load::<xn::Unquantized<f32, xn::CudaDevice>>(reader, d.clone())
+            }
+            #[cfg(feature = "audio-cuda")]
+            Self::Cuda(d) => {
+                let root = xn::nn::VB::load_gguf(reader, d.clone())?.root();
+                Ok(Box::new(Weights::<xn::cuda_backend::q8::Q8<f32>> {
+                    root,
+                    tile_q8: true,
+                }))
+            }
+            #[cfg(any(feature = "vulkan", feature = "webgpu"))]
+            Self::Webgpu(d) if !packed => {
+                load::<xn::Unquantized<f32, xn::WebGpuDevice>>(reader, d.clone())
+            }
+            #[cfg(any(feature = "webgpu", feature = "vulkan"))]
             Self::Webgpu(d) => load::<xn::webgpu_backend::quantization::Q8F32>(reader, d.clone()),
             #[cfg(all(feature = "metal", target_os = "macos"))]
             Self::Metal(d) => load::<xn::metal_backend::q8::Q8<f32>>(reader, d.clone()),
@@ -283,6 +435,78 @@ impl CandleDevice {
 mod tests {
     use super::*;
 
+    #[cfg(feature = "vulkan")]
+    #[test]
+    fn packed_vulkan_requires_matching_name_and_backend() {
+        let native = "Vulkan (GPU (A))";
+        assert!(verify_vulkan_adapter(native, "WebGPU (GPU (A) (Vulkan))").is_ok());
+        assert!(verify_vulkan_adapter(native, "WebGPU (GPU (A) (Gl))").is_err());
+        assert!(verify_vulkan_adapter(native, "WebGPU (GPU (B) (Vulkan))").is_err());
+    }
+
+    #[test]
+    fn q8_tiles_bound_rows_and_preserve_order() -> Result<()> {
+        for frames in [1, 16, 17, 60] {
+            let data: Vec<_> = (0..frames * 32).map(|i| i as f32).collect();
+            let x = xn::Tensor::from_vec(data.clone(), (frames, 32), &xn::CPU)?;
+            let result = tiled_q8(&x, |tile| {
+                assert!((1..=16).contains(&tile.dims()[0]));
+                Ok(tile.clone())
+            })?;
+            assert_eq!(result.to_vec()?, data);
+        }
+        Ok(())
+    }
+
+    // Check both bias placement around SiLU and the order of attention
+    // planes. Different frames and signs catch a row/plane mix-up.
+    fn check_groups(hw: Hardware, packed: bool) -> Result<()> {
+        use candle_core::{
+            Device, Tensor,
+            quantized::{GgmlDType, QTensor, gguf_file},
+        };
+        let eye = Tensor::eye(64, candle_core::DType::F32, &Device::Cpu)?;
+        let positive = QTensor::quantize(&eye, GgmlDType::Q8_0)?;
+        let negative = QTensor::quantize(&eye.neg()?, GgmlDType::Q8_0)?;
+        let bias = QTensor::quantize(&Tensor::new(&[0.5f32; 64], &Device::Cpu)?, GgmlDType::F32)?;
+        let mut file = std::io::Cursor::new(Vec::new());
+        gguf_file::write(
+            &mut file,
+            &[],
+            &[
+                ("ff.linear1.weight", &positive),
+                ("ff.linear1.bias", &bias),
+                ("ff.linear2.weight", &negative),
+                ("ff.linear2.bias", &bias),
+                ("attn.linear_q.weight", &positive),
+                ("attn.linear_k.weight", &negative),
+                ("attn.linear_v.weight", &positive),
+                ("attn.linear_v.bias", &bias),
+            ],
+        )?;
+        file.set_position(0);
+        let weights = hw.for_weights(packed)?.checkpoint(packed, file)?;
+        let ff = weights.feed_forward("ff", 64, 64)?;
+        let qkv = weights.qkv("attn", 64)?;
+        for frames in [1, 4] {
+            let input: Vec<f32> = (0..frames * 64)
+                .map(|i| if i % 64 == i / 64 { 1. } else { 0. })
+                .collect();
+            let (out, width) = ff.apply(&input)?;
+            let (planes, all) = qkv.apply(&input)?;
+            assert_eq!((width, all), (64, 192));
+            let n = input.len();
+            for (i, &x) in input.iter().enumerate() {
+                let z = x + 0.5;
+                assert!((out[i] - (0.5 - z / (1. + (-z).exp()))).abs() < 0.03);
+                assert!((planes[i] - x).abs() < 0.02);
+                assert!((planes[n + i] + x).abs() < 0.02);
+                assert!((planes[2 * n + i] - (x + 0.5)).abs() < 0.02);
+            }
+        }
+        Ok(())
+    }
+
     fn check_projection(device: AudioDevice) -> Result<()> {
         let hardware = device.open()?;
         let w = candle_core::Tensor::from_slice(
@@ -290,15 +514,19 @@ mod tests {
             (2, 3),
             &candle_core::Device::Cpu,
         )?;
-        if device != AudioDevice::Vulkan {
-            crate::hardware::probe_q8(&hardware)?;
-        }
+        crate::hardware::probe_packed(&hardware)?;
         let matrix = hardware.upload(w)?;
         assert_eq!(
             matrix.apply(&[1., 0., -1., 0., 2., 1.])?,
             (vec![-2., -2., 7., 16.], 2)
         );
         assert!(matrix.apply(&[1.]).is_err());
+        if device != AudioDevice::Metal {
+            check_groups(hardware, true)?;
+            if device != AudioDevice::Cpu {
+                check_groups(device.open()?, false)?;
+            }
+        }
         Ok(())
     }
 
