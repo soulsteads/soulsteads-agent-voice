@@ -1,5 +1,16 @@
+mod agents;
 mod audio;
+mod cohere;
+mod docs;
+mod library;
 mod native;
+mod realtime;
+mod remote;
+#[cfg(feature = "livekit")]
+mod room;
+#[cfg(feature = "python-sdks")]
+mod sdk;
+mod vad;
 
 use anyhow::{Result, ensure};
 use axum::{
@@ -9,7 +20,7 @@ use axum::{
     response::{IntoResponse, Response},
     routing::{get, post},
 };
-use clap::Parser;
+use clap::{Parser, Subcommand};
 use indexmap::IndexMap;
 use native::Entry;
 use serde::Deserialize;
@@ -23,11 +34,50 @@ use std::{
 use tokio::task::spawn_blocking;
 
 #[derive(Parser)]
+#[command(version, about = "Local speech and agent conversations")]
 struct Args {
-    #[arg(long)]
+    #[arg(long, global = true)]
     config: Option<PathBuf>,
-    #[arg(long, default_value = "127.0.0.1:8766")]
-    listen: SocketAddr,
+    #[arg(long, global = true)]
+    listen: Option<SocketAddr>,
+    #[command(subcommand)]
+    command: Option<Command>,
+}
+
+#[derive(Subcommand)]
+enum Command {
+    /// List local speech presets.
+    Catalog,
+    /// Download and verify one or more presets.
+    Install {
+        #[arg(required = true)]
+        models: Vec<String>,
+    },
+    /// Save the default model for a task.
+    Activate { model: String },
+    /// Serve the model library and OpenAI-compatible API.
+    Serve {
+        #[arg(long, default_value = "127.0.0.1")]
+        host: std::net::IpAddr,
+        #[arg(long, default_value_t = 8765)]
+        port: u16,
+    },
+    /// Print a loopback Model Router configuration.
+    RouterConfig {
+        #[arg(long)]
+        key_file: PathBuf,
+        #[arg(long, default_value_t = 14821)]
+        port: u16,
+        #[arg(long, default_value_t = 8765)]
+        voice_port: u16,
+    },
+    /// Join a room as a voice participant.
+    Livekit {
+        #[arg(long)]
+        caller: String,
+        #[command(flatten)]
+        turn: realtime::Turn,
+    },
 }
 
 #[derive(Default, Deserialize)]
@@ -38,12 +88,23 @@ struct OpenAISettings {
 }
 
 #[derive(Deserialize)]
-#[serde(default)]
+#[serde(default, deny_unknown_fields)]
 struct Config {
     model_dir: PathBuf,
     provider: String,
     openai: OpenAISettings,
     threads: i32,
+    agents: BTreeMap<String, agents::Agent>,
+    #[cfg(feature = "python-sdks")]
+    mlx: BTreeMap<String, sdk::Mlx>,
+    #[cfg(feature = "python-sdks")]
+    qwen_tts: BTreeMap<String, sdk::Qwen>,
+    #[cfg(feature = "python-sdks")]
+    whisper: BTreeMap<String, sdk::Whisper>,
+    #[cfg(feature = "python-sdks")]
+    neutts: bool,
+    servers: BTreeMap<String, remote::Server>,
+    vad: vad::Settings,
     pocket_voices: BTreeMap<String, PathBuf>,
 }
 impl Default for Config {
@@ -54,6 +115,17 @@ impl Default for Config {
             provider: "cpu".into(),
             openai: OpenAISettings::default(),
             threads: 2,
+            agents: Default::default(),
+            #[cfg(feature = "python-sdks")]
+            mlx: Default::default(),
+            #[cfg(feature = "python-sdks")]
+            qwen_tts: Default::default(),
+            #[cfg(feature = "python-sdks")]
+            whisper: Default::default(),
+            #[cfg(feature = "python-sdks")]
+            neutts: false,
+            servers: Default::default(),
+            vad: Default::default(),
             pocket_voices: BTreeMap::new(),
         }
     }
@@ -62,6 +134,11 @@ impl Default for Config {
 struct Bundle {
     task: String,
     directory: String,
+    sha256: String,
+    title: String,
+    publisher: String,
+    languages: String,
+    archive_size: u64,
     family: String,
     #[serde(default)]
     model_file: String,
@@ -71,10 +148,27 @@ struct Bundle {
 struct Service {
     config: Config,
     models: IndexMap<String, Entry>,
+    library: library::Library,
+    http: reqwest::Client,
+    #[cfg(feature = "python-sdks")]
+    adapters: BTreeMap<String, sdk::Adapter>,
 }
 type App = Arc<Service>;
 
+#[derive(Debug)]
 struct Error(StatusCode, String);
+impl std::fmt::Display for Error {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.1)
+    }
+}
+impl std::error::Error for Error {}
+fn upstream() -> Error {
+    Error(
+        StatusCode::BAD_GATEWAY,
+        "Invalid or unsuccessful upstream response".into(),
+    )
+}
 impl IntoResponse for Error {
     fn into_response(self) -> Response {
         let kind = if self.0.is_server_error() {
@@ -106,7 +200,7 @@ impl Service {
             "Invalid threads/provider"
         );
         let bundles: IndexMap<String, Bundle> =
-            serde_json::from_str(include_str!("../../agent_voice/models.json"))?;
+            serde_json::from_str(include_str!("../../assets/models.json"))?;
         for (alias, target) in &config.openai.models {
             ensure!(
                 !alias.trim().is_empty()
@@ -115,10 +209,37 @@ impl Service {
                 "Expected a unique alias and a local preset for {alias}"
             );
         }
+        config.vad.validate()?;
+        for (key, server) in &config.servers {
+            ensure!(
+                !key.is_empty()
+                    && !bundles.contains_key(key)
+                    && !config.openai.models.contains_key(key),
+                "Duplicate model {key}"
+            );
+            server.endpoint()?;
+        }
+        for agent in config.agents.values() {
+            agent.validate()?;
+        }
+        #[cfg(feature = "python-sdks")]
+        let (config, adapters) = {
+            let mut config = config;
+            let adapters = sdk::registry(&mut config)?;
+            for name in adapters.keys() {
+                ensure!(
+                    !bundles.contains_key(name)
+                        && !config.servers.contains_key(name)
+                        && !config.openai.models.contains_key(name),
+                    "Duplicate model {name}"
+                );
+            }
+            (config, adapters)
+        };
         let mut models = IndexMap::new();
         for (name, mut b) in bundles {
             if b.family == "whisper" && b.language_hints.is_empty() {
-                b.language_hints = include_str!("../../agent_voice/whisper-languages.txt")
+                b.language_hints = include_str!("../../assets/whisper-languages.txt")
                     .split_whitespace()
                     .map(String::from)
                     .collect();
@@ -126,18 +247,33 @@ impl Service {
                     b.language_hints.push("yue".into());
                 }
             }
-            // Sherpa 1.x does not support Cohere v2's grouped-query KV cache.
-            if name != "cohere-transcribe-2-nano" {
-                models.insert(
-                    name,
-                    Entry {
-                        bundle: b,
-                        model: Mutex::new(None),
-                    },
-                );
+            if b.family == "cohere-transcribe-2-nano" {
+                b.language_hints = cohere::LANGUAGES
+                    .split_whitespace()
+                    .map(String::from)
+                    .collect();
             }
+            models.insert(
+                name,
+                Entry {
+                    bundle: b,
+                    model: Mutex::new(None),
+                },
+            );
         }
-        Ok(Self { config, models })
+        let http = reqwest::Client::builder()
+            .no_proxy()
+            .redirect(reqwest::redirect::Policy::none())
+            .timeout(std::time::Duration::from_secs(120))
+            .build()?;
+        Ok(Self {
+            config,
+            models,
+            http,
+            #[cfg(feature = "python-sdks")]
+            adapters,
+            library: Default::default(),
+        })
     }
 
     // The installer atomically publishes each directory. Check on demand so a
@@ -160,8 +296,7 @@ impl Service {
             .ok()
             .and_then(|raw| serde_json::from_slice::<Value>(&raw).ok());
         if let Some(name) = saved.as_ref().and_then(|prefs| prefs[task].as_str()) {
-            // Never substitute a different model for a Python-only selection.
-            self.require(name, task)?;
+            self.check(name, task)?;
             return Ok(name.to_owned());
         }
         self.models
@@ -171,6 +306,23 @@ impl Service {
             .ok_or_else(|| Error(StatusCode::CONFLICT, format!("Choose a {task} model first")))
     }
 
+    fn configured_task(&self, name: &str) -> Option<&str> {
+        #[cfg(feature = "python-sdks")]
+        if let Some(adapter) = self.adapters.get(name) {
+            return Some(adapter.task());
+        }
+        self.config.servers.get(name).map(|s| s.task.as_str())
+    }
+    fn check(&self, name: &str, task: &str) -> Result<(), Error> {
+        if let Some(actual) = self.configured_task(name) {
+            if actual != task {
+                return Err(bad("Wrong model task"));
+            }
+        } else {
+            self.require(name, task)?;
+        }
+        Ok(())
+    }
     fn require(&self, name: &str, task: &str) -> Result<&Entry, Error> {
         let entry = self
             .models
@@ -188,7 +340,7 @@ impl Service {
         name: &str,
         task: &str,
         language: &str,
-        f: impl FnOnce(&native::Model) -> Result<T>,
+        f: impl FnOnce(&mut native::Model) -> Result<T>,
     ) -> Result<T, Error> {
         let entry = self.require(name, task)?;
         let mut guard = entry.model.lock().map_err(|_| {
@@ -212,7 +364,7 @@ impl Service {
                 .map_err(|e| Error(StatusCode::SERVICE_UNAVAILABLE, e.to_string()))?;
             *guard = Some((selected.into(), model));
         }
-        f(&guard.as_ref().unwrap().1).map_err(|e| bad(&e.to_string()))
+        f(&mut guard.as_mut().unwrap().1).map_err(|e| bad(&e.to_string()))
     }
 }
 
@@ -243,148 +395,121 @@ async fn models(State(app): State<App>) -> Json<Value> {
             }
         }
     }
+    #[cfg(feature = "python-sdks")]
+    for (name, adapter) in &app.adapters {
+        data.push(json!({"id":name,"object":"model","task":adapter.task(),"created":0,"owned_by":"local"}));
+    }
+    for (name, server) in &app.config.servers {
+        data.push(json!({"id":name,"object":"model","task":server.task,"created":0,"owned_by":"configured"}));
+    }
     Json(json!({"object":"list","data":data}))
 }
 
-async fn transcribe(State(app): State<App>, mut form: Multipart) -> Result<Response, Error> {
-    let mut file = None;
-    let mut name = None;
-    let mut language = String::new();
-    let mut format = "json".to_string();
-    let mut vad = false;
-    while let Some(field) = form.next_field().await.map_err(|_| bad("Invalid form"))? {
-        let key = field.name().unwrap_or_default().to_owned();
-        if key == "file" {
-            let bytes = field.bytes().await.map_err(|_| bad("Invalid file"))?;
-            if bytes.len() > 25 * 1024 * 1024 {
-                return Err(Error(
-                    StatusCode::PAYLOAD_TOO_LARGE,
-                    "File exceeds 25 MiB".into(),
-                ));
-            }
-            file = Some(bytes.to_vec());
-            continue;
-        }
-        let value = field.text().await.map_err(|_| bad("Invalid form field"))?;
-        match key.as_str() {
-            "model" => name = Some(value),
-            "response_format" => format = value,
-            "language" => language = value,
-            "vad_filter" => vad = value.parse().map_err(|_| bad("Invalid VAD flag"))?,
-            "temperature" if value.parse::<f32>() != Ok(0.0) => {
-                return Err(bad("This model only supports temperature 0"));
-            }
-            "stream" if !matches!(value.as_str(), "false" | "0") => {
-                return Err(bad(
-                    "Streaming transcription is not supported on this route",
-                ));
-            }
-            "prompt" if !value.is_empty() => {
-                return Err(bad("Prompts are unsupported by this model"));
-            }
-            _ => {}
-        }
-    }
-    let bytes = file.ok_or_else(|| bad("Missing file"))?;
-    let name = app.resolve(name, "stt")?;
-    let entry = app.require(&name, "stt")?;
-    if !matches!(format.as_str(), "json" | "text") {
-        return Err(bad("Invalid transcription format"));
-    }
-    if !language.is_empty() && !entry.bundle.language_hints.contains(&language) {
-        return Err(bad("Unsupported language hint"));
-    }
-    let text = spawn_blocking(move || {
-        let pcm = audio::decode(bytes, vad).map_err(|_| bad("Invalid or oversized audio"))?;
-        if pcm.is_empty() {
-            return Ok(String::new());
-        }
-        app.infer(&name, "stt", &language, |m| m.transcribe(&pcm))
-    })
-    .await
-    .map_err(internal)??;
-    Ok(if format == "text" {
-        text.into_response()
-    } else {
-        Json(json!({"text":text})).into_response()
-    })
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Speech {
-    model: Option<String>,
-    input: String,
-    voice: Option<String>,
-    speed: Option<f32>,
-    response_format: Option<String>,
-    stream_format: Option<String>,
-    instructions: Option<String>,
-}
-
-async fn speech(State(app): State<App>, Json(body): Json<Speech>) -> Result<Response, Error> {
-    if body
-        .stream_format
-        .as_deref()
-        .is_some_and(|format| format != "audio")
-    {
-        return Err(bad("Only audio stream_format is supported"));
-    }
-    if body.instructions.is_some() {
-        return Err(bad("This model does not support speech instructions"));
-    }
-    let name = app.resolve(body.model, "tts")?;
-    app.require(&name, "tts")?;
-    let speed = body.speed.unwrap_or(1.);
-    if body.input.trim().is_empty()
-        || body.input.chars().count() > 4096
-        || body.input.contains('\0')
-        || !(0.25..=4.).contains(&speed)
-    {
-        return Err(bad("Invalid input or speed"));
-    }
-    let (format, mime) = audio::format(body.response_format.as_deref().unwrap_or("mp3"))
-        .map_err(|_| bad("Invalid audio format"))?;
-    let data = spawn_blocking(move || {
-        let voice = body.voice.as_deref().unwrap_or("default");
-        let voice = app
-            .config
-            .openai
-            .voices
-            .get(voice)
-            .map(String::as_str)
-            .unwrap_or(voice);
-        let entry = app.require(&name, "tts")?;
-        let settings = native::speech_settings(&app.config, &entry.bundle, voice, speed)?;
-        let (pcm, rate) = app.infer(&name, "tts", "", |m| m.speak(&body.input, &settings))?;
-        audio::encode(pcm, rate, format)
-            .map_err(|_| Error(StatusCode::INTERNAL_SERVER_ERROR, "Encoding failed".into()))
-    })
-    .await
-    .map_err(internal)??;
-    Ok(([(header::CONTENT_TYPE, mime)], data).into_response())
+fn api(state: App) -> Router {
+    Router::new()
+        .route(
+            "/docs",
+            get(async || axum::response::Html(include_str!("../../assets/web/docs.html"))),
+        )
+        .route("/openapi.json", get(docs::schema))
+        .route("/models", get(models))
+        .route("/audio/transcriptions", post(remote::transcribe))
+        .route("/audio/speech", post(remote::speech))
+        .route("/v1/models", get(models))
+        .route("/v1/audio/transcriptions", post(remote::transcribe))
+        .route("/v1/audio/speech", post(remote::speech))
+        .route("/v1/voice/turns", post(realtime::turn))
+        .route("/v1/voice/realtime", get(realtime::websocket))
+        .merge(library::routes())
+        .layer(axum::middleware::from_fn(library::origin))
+        .layer(DefaultBodyLimit::max(25 * 1024 * 1024 + 65536))
+        .with_state(state)
 }
 
 #[tokio::main]
 async fn main() -> Result<()> {
     let args = Args::parse();
     let config = match args.config {
-        Some(path) => toml::from_str(&std::fs::read_to_string(path)?)?,
+        Some(path) => {
+            let raw = std::fs::read_to_string(path)?;
+            #[cfg(not(feature = "python-sdks"))]
+            {
+                let table: toml::Table = toml::from_str(&raw)?;
+                ensure!(
+                    !["mlx", "qwen_tts", "whisper", "neutts"]
+                        .iter()
+                        .any(|key| table.contains_key(*key)),
+                    "This configuration uses optional SDKs. Build with --features python-sdks"
+                );
+            }
+            toml::from_str(&raw)?
+        }
         None => Config::default(),
     };
-    let state = Arc::new(Service::new(config)?);
-    let app = Router::new()
-        .route("/models", get(models))
-        .route("/audio/transcriptions", post(transcribe))
-        .route("/audio/speech", post(speech))
-        .route("/v1/models", get(models))
-        .route("/v1/audio/transcriptions", post(transcribe))
-        .route("/v1/audio/speech", post(speech))
-        .layer(DefaultBodyLimit::max(25 * 1024 * 1024 + 65536))
-        .with_state(state);
-    let listener = tokio::net::TcpListener::bind(args.listen).await?;
-    println!("Listening on {}", listener.local_addr()?);
-    axum::serve(listener, app).await?;
+    let app = Arc::new(Service::new(config)?);
+    let addr = match args.command {
+        Some(Command::Catalog) => {
+            for (name, m) in &app.models {
+                println!(
+                    "{} {} {}",
+                    m.bundle.task,
+                    name,
+                    if app.installed(m) {
+                        "installed"
+                    } else {
+                        "available"
+                    }
+                );
+            }
+            return Ok(());
+        }
+        Some(Command::Install { models }) => {
+            for name in &models {
+                ensure!(app.models.contains_key(name), "Unknown preset {name}");
+            }
+            for name in models {
+                eprintln!("Installing {name}");
+                let app = app.clone();
+                spawn_blocking(move || library::install(&app, &name)).await??;
+            }
+            return Ok(());
+        }
+        Some(Command::Activate { model }) => {
+            library::activate(&app, &model)?;
+            return Ok(());
+        }
+        Some(Command::RouterConfig {
+            key_file,
+            port,
+            voice_port,
+        }) => {
+            println!(
+                "{}",
+                serde_json::to_string_pretty(&library::router_config(
+                    &app, key_file, port, voice_port
+                )?)?
+            );
+            return Ok(());
+        }
+        Some(Command::Livekit { caller, turn }) => {
+            #[cfg(feature = "livekit")]
+            return room::join(app, turn, caller).await;
+            #[cfg(not(feature = "livekit"))]
+            {
+                let _ = (caller, turn);
+                anyhow::bail!("Build soulsteads-voice with --features livekit to join rooms")
+            }
+        }
+        Some(Command::Serve { host, port }) => SocketAddr::new(host, port),
+        None => SocketAddr::from(([127, 0, 0, 1], 8765)),
+    };
+    let listener = tokio::net::TcpListener::bind(args.listen.unwrap_or(addr)).await?;
+    println!("Listening on http://{}", listener.local_addr()?);
+    axum::serve(
+        listener,
+        api(app).into_make_service_with_connect_info::<SocketAddr>(),
+    )
+    .await?;
     Ok(())
 }
 
@@ -465,3 +590,6 @@ mod tests {
         Ok(())
     }
 }
+
+#[cfg(test)]
+mod integration;

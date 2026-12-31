@@ -1,4 +1,4 @@
-# Accept common client IDs while running local models in Python or Rust.
+# Accept common client IDs while running local models in Rust.
 # Install whisper-base and piper-en-gb first. Choose other presets as needed.
 [openai.models]
 whisper-1 = "whisper-base"

@@ -1,3 +1,0 @@
-include vendor/soulsteads-platform/LICENSE vendor/soulsteads-platform/NOTICE
-include vendor/soulsteads-platform/ui/manifest.json
-include vendor/soulsteads-platform/ui/theme.css vendor/soulsteads-platform/ui/components.css

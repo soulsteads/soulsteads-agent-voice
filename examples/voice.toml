@@ -10,21 +10,10 @@ silence_ms = 500
 # For an end-to-end smoke test from the repository root.
 [agents.echo]
 protocol = "acp"
-command = ["python", "tests/echo_agent.py"]
+command = ["./target/release/examples/echo-agent"]
 
 [agents.assistant]
 protocol = "a2a"
 url = "http://127.0.0.1:9100/rpc"
 version = "1.0"
 # token_env = "A2A_TOKEN"
-
-# Send selected models to the Rust service.
-[servers.rust-asr]
-task = "stt"
-model = "moonshine-tiny"
-base_url = "http://127.0.0.1:8766/v1"
-
-[servers.rust-tts]
-task = "tts"
-model = "piper"
-base_url = "http://127.0.0.1:8766/v1"

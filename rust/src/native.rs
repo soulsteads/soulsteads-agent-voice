@@ -1,4 +1,4 @@
-//! Sherpa ONNX models shared with the Python runtime. Each cached model has its own lock.
+//! Sherpa ONNX models. Each cached model has its own lock.
 use crate::{Bundle, Config, Error, bad};
 use anyhow::{Context, Result, bail, ensure};
 use axum::http::StatusCode;
@@ -9,6 +9,7 @@ use std::{collections::BTreeMap, path::PathBuf, sync::Mutex};
 
 pub enum Model {
     Asr(OfflineRecognizer),
+    Nano(Box<crate::cohere::Nano>),
     Tts(OfflineTts),
 }
 
@@ -19,10 +20,32 @@ pub struct Entry {
 
 impl Entry {
     pub fn load(&self, name: &str, config: &Config, language: &str) -> Result<Model> {
+        // Sherpa can fall back to CPU if its runtime lacks a requested provider.
+        // Check the linked runtime before constructing any model.
+        #[cfg(any(feature = "cuda", feature = "coreml"))]
+        use ort::ep::ExecutionProvider;
+        let available = match config.provider.as_str() {
+            "cpu" => true,
+            #[cfg(feature = "cuda")]
+            "cuda" => ort::ep::CUDA::is_available()?,
+            #[cfg(feature = "coreml")]
+            "coreml" => ort::ep::CoreML::is_available()?,
+            _ => bail!("Rebuild with --features {}", config.provider),
+        };
+        ensure!(
+            available,
+            "ONNX Runtime lacks the requested {} provider",
+            config.provider
+        );
         let root = config.model_dir.join(&self.bundle.directory);
         let family = self.bundle.family.as_str();
         let file = |key: &str| Some(root.join(key).to_string_lossy().into_owned());
         if self.bundle.task == "stt" {
+            if family == "cohere-transcribe-2-nano" {
+                return Ok(Model::Nano(Box::new(crate::cohere::Nano::load(
+                    &root, config,
+                )?)));
+            }
             let mut cfg = OfflineRecognizerConfig::default();
             let m = &mut cfg.model_config;
             m.num_threads = config.threads;
@@ -167,15 +190,20 @@ impl Entry {
 }
 
 impl Model {
-    pub fn transcribe(&self, pcm: &[i16]) -> Result<String> {
-        let Self::Asr(asr) = self else {
-            bail!("Expected STT model")
-        };
+    pub fn transcribe(&mut self, pcm: &[i16], language: &str) -> Result<String> {
         let mut text = Vec::new();
         for chunk in pcm.chunks(16000 * 25) {
-            let stream = asr.create_stream();
             let mut audio: Vec<_> = chunk.iter().map(|&v| v as f32 / 32768.).collect();
             audio.resize(audio.len().max(16000), 0.);
+            let asr = match self {
+                Self::Nano(nano) => {
+                    text.push(nano.transcribe(&audio, language)?);
+                    continue;
+                }
+                Self::Asr(asr) => asr,
+                _ => bail!("Expected STT model"),
+            };
+            let stream = asr.create_stream();
             stream.accept_waveform(16000, &audio);
             asr.decode(&stream);
             text.push(
@@ -284,7 +312,7 @@ mod tests {
     use super::*;
 
     fn presets() -> BTreeMap<String, Bundle> {
-        serde_json::from_str(include_str!("../../agent_voice/models.json")).unwrap()
+        serde_json::from_str(include_str!("../../assets/models.json")).unwrap()
     }
 
     #[test]

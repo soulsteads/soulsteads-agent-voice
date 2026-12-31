@@ -1,0 +1,28 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>API reference · Soulsteads Voice</title>
+<link rel="stylesheet" href="/assets/theme.css">
+<style>
+body{max-width:50rem;margin:4rem auto;padding:0 1.5rem;font:16px/1.6 system-ui;color:#19283f;background:#fafbfc}
+a{color:#2356b4}h2{margin:2rem 0 0;font-size:1.2rem}code,pre{background:#e9eff6;border-radius:.35rem;padding:.15rem .35rem}pre{padding:1rem;overflow:auto}
+</style>
+<main>
+<a href="/">← Model library</a>
+<h1>Soulsteads Voice API</h1>
+<p>Use the current origin with <code>/v1</code> as your SDK base URL. Omit a model to use your saved selection. This local listener has no authentication. <a href="/openapi.json">OpenAPI schema</a></p>
+<h2>GET /v1/models</h2>
+<p>List installed and configured models, aliases and language hints. Selecting a configured server sends data to that provider.</p>
+<h2>POST /v1/audio/speech</h2>
+<p>Send JSON. The response is binary audio. Supported formats include mp3 (default), wav, pcm, flac, opus and aac.</p>
+<pre>{"model":"piper","input":"Good morning.","voice":"0","response_format":"wav"}</pre>
+<h2>POST /v1/audio/transcriptions</h2>
+<p>Upload a multipart <code>file</code> of up to 25 MiB and ten minutes. Optional fields include <code>model</code>, <code>language</code>, <code>vad_filter</code> and <code>response_format</code> (json or text).</p>
+<pre>{"text":"Good morning."}</pre>
+<h2>POST /v1/voice/turns</h2>
+<p>Send multipart <code>file</code> and <code>agent</code>. Set <code>stt_model</code> and <code>tts_model</code> to override the active pair. The response defaults to WAV.</p>
+<h2>WebSocket /v1/voice/realtime</h2>
+<p>Send <code>{"agent":"echo"}</code> with your configured agent name. After <code>ready</code>, send continuous 16 kHz mono PCM16 little-endian frames. Play binary replies at 24 kHz and clear playback on <code>interrupted</code>. To stop a reply explicitly, send <code>{"type":"interrupt"}</code>.</p>
+</main>
+</html>

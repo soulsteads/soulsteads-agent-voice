@@ -170,7 +170,7 @@ function showDetails(m) {
     ["Model ID", m.id],
     ["OpenAI aliases", m.aliases?.join(", ")],
     ["Status", active(m) ? "Active" : status],
-    ["Runtime", m.rust ? "Python and Rust" : m.publisher === "Server" ? "Configured server" : "Python"],
+    ["Runtime", m.rust ? "Rust" : m.publisher === "Server" ? "Configured server" : "Rust · Python SDK"],
     ["Languages", m.languages],
     ["Language hints", m.hints?.join(", ")],
     ["Named voices", m.voices?.join(", ")],
@@ -178,7 +178,7 @@ function showDetails(m) {
   ];
   $("#details .ss-dialog-body").innerHTML = identity(m) +
     "<dl>" + rows.filter(([,v])=>v).map(([k,v])=>`<dt>${k}</dt><dd>${esc(v)}</dd>`).join("") + "</dl>" +
-    (m.loaded ? '<p>Unloading releases the Python model. The next request loads it again.</p>' : "") +
+    (m.loaded ? '<p>Unloading releases the model. The next request loads it again.</p>' : "") +
     `<div class="ss-dialog-actions">
       ${m.loaded ? `<button class="ss-button" data-action="unload" data-model="${esc(m.id)}">Unload from memory</button>` : ""}
       ${action(m)}

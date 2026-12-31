@@ -1,10 +1,10 @@
+use crate::vad::{Detector, Settings};
 use anyhow::{Result, bail, ensure};
 use sherpa_onnx::LinearResampler;
 use std::{
     io::{Cursor, Write},
     process::{Command, Stdio},
 };
-use webrtc_vad::{SampleRate, Vad, VadMode};
 
 // Keep codecs in FFmpeg. Never open a filename or URL from a request.
 fn convert(data: Vec<u8>, input: &[&str], output: &[&str]) -> Result<Vec<u8>> {
@@ -51,7 +51,7 @@ fn resample(pcm: Vec<i16>, rate: i32, target: i32) -> Result<Vec<i16>> {
         .collect())
 }
 
-fn read_pcm(bytes: Vec<u8>) -> Result<Vec<i16>> {
+pub fn read_pcm(bytes: Vec<u8>, target: i32) -> Result<Vec<i16>> {
     if let Ok(mut wav) = hound::WavReader::new(Cursor::new(&bytes)) {
         let spec = wav.spec();
         if spec.channels == 1
@@ -68,10 +68,14 @@ fn read_pcm(bytes: Vec<u8>) -> Result<Vec<i16>> {
                 "Invalid duration"
             );
             let samples = wav.samples::<i16>().collect::<Result<Vec<_>, _>>()?;
-            return resample(samples, spec.sample_rate as i32, 16000);
+            return resample(samples, spec.sample_rate as i32, target);
         }
     }
-    let raw = convert(bytes, &[], &["-t", "601", "-ar", "16000", "-f", "s16le"])?;
+    let raw = convert(
+        bytes,
+        &[],
+        &["-t", "601", "-ar", &target.to_string(), "-f", "s16le"],
+    )?;
     Ok(raw
         .as_chunks::<2>()
         .0
@@ -80,42 +84,16 @@ fn read_pcm(bytes: Vec<u8>) -> Result<Vec<i16>> {
         .collect())
 }
 
-pub fn decode(bytes: Vec<u8>, filter: bool) -> Result<Vec<i16>> {
-    let pcm = read_pcm(bytes)?;
+pub fn decode(bytes: Vec<u8>, filter: Option<Settings>) -> Result<Vec<i16>> {
+    let pcm = read_pcm(bytes, 16000)?;
     ensure!(
         !pcm.is_empty() && pcm.len() <= 600 * 16000,
         "Invalid audio duration"
     );
-    if !filter {
-        return Ok(pcm);
-    }
-    let mut vad = Vad::new_with_rate_and_mode(SampleRate::Rate16kHz, VadMode::Aggressive);
-    let mut speech = Vec::new();
-    let mut start = 0;
-    let mut consecutive = 0;
-    let mut last = None;
-    for (i, frame) in pcm.as_chunks::<320>().0.iter().enumerate() {
-        if vad.is_voice_segment(frame).unwrap_or(false) {
-            consecutive += 1;
-            if consecutive >= 5 || last.is_some() {
-                if last.is_none() {
-                    start = start.max(i.saturating_sub(14) * 320);
-                }
-                last = Some(i);
-            }
-        } else {
-            consecutive = 0;
-            if last.is_some_and(|end| i >= end + 25) {
-                speech.extend_from_slice(&pcm[start..(i + 1) * 320]);
-                start = (i + 1) * 320;
-                last = None;
-            }
-        }
-    }
-    if last.is_some() {
-        speech.extend_from_slice(&pcm[start..]);
-    }
-    Ok(speech)
+    Ok(match filter {
+        Some(settings) => Detector::new(settings).filter(&pcm),
+        None => pcm,
+    })
 }
 
 pub fn format(name: &str) -> Result<(&'static str, &'static str)> {
@@ -145,21 +123,7 @@ pub fn encode(bytes: Vec<u8>, rate: i32, fmt: &str) -> Result<Vec<u8>> {
         if fmt == "s16le" {
             return Ok(samples.into_iter().flat_map(i16::to_le_bytes).collect());
         }
-        let mut out = Cursor::new(Vec::new());
-        let mut wav = hound::WavWriter::new(
-            &mut out,
-            hound::WavSpec {
-                channels: 1,
-                sample_rate: 24000,
-                bits_per_sample: 16,
-                sample_format: hound::SampleFormat::Int,
-            },
-        )?;
-        for sample in samples {
-            wav.write_sample(sample)?;
-        }
-        wav.finalize()?;
-        return Ok(out.into_inner());
+        return wav(&samples, 24000);
     }
     convert(
         bytes,
@@ -168,14 +132,32 @@ pub fn encode(bytes: Vec<u8>, rate: i32, fmt: &str) -> Result<Vec<u8>> {
     )
 }
 
+pub fn wav(samples: &[i16], rate: u32) -> Result<Vec<u8>> {
+    let mut out = Cursor::new(Vec::new());
+    let mut wav = hound::WavWriter::new(
+        &mut out,
+        hound::WavSpec {
+            channels: 1,
+            sample_rate: rate,
+            bits_per_sample: 16,
+            sample_format: hound::SampleFormat::Int,
+        },
+    )?;
+    for sample in samples {
+        wav.write_sample(*sample)?;
+    }
+    wav.finalize()?;
+    Ok(out.into_inner())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     #[test]
     fn wav_round_trip_and_silence() {
         let wav = encode(vec![0; 44100], 22050, "wav").unwrap();
-        assert_eq!(decode(wav.clone(), false).unwrap().len(), 16000);
-        assert!(decode(wav, true).unwrap().is_empty());
+        assert_eq!(decode(wav.clone(), None).unwrap().len(), 16000);
+        assert!(decode(wav, Some(Settings::default())).unwrap().is_empty());
     }
     #[test]
     fn raw_and_invalid_format() {
