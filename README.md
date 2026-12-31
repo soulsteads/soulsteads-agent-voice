@@ -1,6 +1,6 @@
 # Soulsteads Voice
 
-`soulsteads-voice` runs local speech recognition, speech synthesis, voice detection and interruptible ACP or A2A conversations in Rust. The default CPU build uses Candle for Whisper, Piper and Nemotron 3.5 ASR Streaming 0.6B, plus Qwen3-ASR on Unix. It decodes, mixes, resamples and encodes audio in process. The model library and OpenAI-compatible HTTP and WebSocket routes share one listener.
+`soulsteads-voice` runs local speech recognition, speech synthesis, voice detection and interruptible ACP or A2A conversations in Rust. The default CPU build uses Candle for Whisper, Piper and Nemotron 3.5 ASR Streaming 0.6B, plus Phonon, Pocket TTS and, on Unix, Qwen3-ASR. It decodes, mixes, resamples and encodes audio in process. The model library and OpenAI-compatible HTTP and WebSocket routes share one listener.
 
 **Keep this unauthenticated service on a trusted machine.** Anyone with API access can invoke configured agents. Use authentication, origin controls, TLS and request limits before exposing inference. Keep the library and `/api/` management routes private.
 
@@ -41,7 +41,7 @@ Open **[http://127.0.0.1:8765](http://127.0.0.1:8765)** on the server machine. T
 2. Choose **Use model** or switch the active pair at the top. Selecting a model name shows its API ID, runtime support and file checksums. **Unload from memory** releases an idle model in the running process. Files stay installed and reload on the next request.
 3. In **Playground**, generate and play speech or upload an audio file for transcription. Choose an optional [agent](#talk-to-soulsteads-harness) to hear a spoken reply.
 
-The default catalog includes four Whisper checkpoints, NVIDIA Nemotron 3.5 ASR Streaming 0.6B, an English Piper voice and, on Unix, Qwen3-ASR 0.6B. The optional ONNX build adds 26 ASR and 22 TTS presets. Additional configured adapters appear alongside them. Review server destinations before selecting one, since it will receive your audio or text. The library does not test adapter readiness or install external GPU runtimes.
+The default catalog includes four Whisper checkpoints, NVIDIA Nemotron 3.5 ASR Streaming 0.6B, Piper, Phonon, Pocket TTS and, on Unix, Qwen3-ASR 0.6B. The optional ONNX build adds 26 ASR and 22 TTS presets. Additional configured adapters appear alongside them. Review server destinations before selecting one, since it will receive your audio or text. The library does not test adapter readiness or install external GPU runtimes.
 
 ### How switching works
 
@@ -75,7 +75,7 @@ curl -f http://127.0.0.1:8765/v1/audio/transcriptions \
 The OpenAI SDK can use `base_url="http://127.0.0.1:8765/v1"` and a placeholder API key. See [the Rust comparison client](rust/examples/compare.rs) for working calls. The service provides offline documentation at `/docs` and an OpenAPI schema at `/openapi.json`.
 
 * **STT** accepts multipart `file`, `model`, optional `language`, `prompt` and `response_format` (`json` or `text`). JSON returns `{"text":"..."}`. Set `vad_filter=true` to skip silence. Upload at most 25 MiB and ten minutes of decodable audio. Most built-in recognizers process clips in 25-second windows, which can split words. Only compatible upstream servers accept prompts.
-* **TTS** accepts JSON with `model`, `input` (1–4096 characters), optional `voice`, `speed` (0.25–4, default 1) and `response_format`. It returns binary MP3 by default. Other formats are WAV, FLAC, Opus in Ogg, AAC and raw 24 kHz mono signed little-endian PCM16. Use lowercase format names. Built-in voices use a numeric string or `default`. Individual models can restrict speed and voice selection.
+* **TTS** accepts JSON with `model`, `input` (1–4096 characters), optional `voice`, `speed` (0.25–4, default 1) and `response_format`. It returns binary MP3 by default. Other formats are WAV, FLAC, Opus in Ogg, AAC and raw 24 kHz mono signed little-endian PCM16. Use lowercase format names. Use `default`, a supported voice name or a numeric speaker ID. Individual models can restrict speed and voice selection.
 
 ## OpenAI-compatible audio URLs
 
@@ -87,7 +87,7 @@ Copy URLs for the running gateway from **Endpoints** in the model library. These
 | ASR · POST multipart | `http://127.0.0.1:8765/v1/audio/transcriptions` |
 | TTS · POST JSON | `http://127.0.0.1:8765/v1/audio/speech` |
 
-We also accept `/audio/transcriptions`, `/audio/speech` and `/models` for clients that omit `/v1`. Send the installed model ID from `GET /v1/models`. Requests return complete responses. Audio streaming via SSE is unsupported. Local presets accept temperature 0 and return binary speech with `stream_format="audio"`.
+We also accept `/audio/transcriptions`, `/audio/speech` and `/models` for clients that omit `/v1`. Send the installed model ID from `GET /v1/models`. For [streaming presets](#streaming-speech-on-cpu), `response_format="pcm"` returns binary audio as it is generated. SSE is unsupported. Local presets accept temperature 0 and return binary speech with `stream_format="audio"`.
 
 ### Run a client with fixed model names locally
 
@@ -120,6 +120,34 @@ Use `token_env` for a bearer token environment variable and `voice` for a defaul
 The [Rust catalog](assets/rust-models.json) runs on CPU. Whisper and Piper use FFai Mercury and Candle. `whisper-tiny.en` is English-only. `whisper-tiny`, `whisper-base` and `whisper-large-v3-turbo` are multilingual. These use the original OpenAI Safetensors checkpoints. `piper` reads Lessac's VITS weights directly from the ONNX file with a Rust reader and uses CMUdict for pronunciation. The ONNX file is a weight container. No native runtime is loaded for this implementation. Models are lazy-loaded and remain resident until unloaded. Check each model's license before deployment or redistribution.
 
 On Unix, `qwen3-asr` uses the Qwen3-ASR 0.6B BF16 checkpoint (1.88 GB) with Rust CPU kernels and memory-mapped weights. BLAS and vDSP are disabled. The scalar fallback on x86 can be much slower than real time. First use can create a roughly 573 MiB decoder cache alongside the checkpoint. Set `QWEN_ASR_SIDECAR=0` to disable that cache. Use `rust-qwen3-asr` for this implementation when the ONNX feature is enabled. Omit the language to detect it automatically or pass a supported code such as `en`, `zh` or `yue`. Language selection and decoding state are per request. The `threads` setting applies to Qwen and Sherpa. Use `RAYON_NUM_THREADS` to limit Candle CPU parallelism.
+
+### Streaming speech on CPU
+
+Use **Models** to download a preset, activate it for speech and see its voice names. These English models accept speed 1. Omit `voice` to use the first speaker in each row. Installed presets advertise `voices` and `streaming_pcm` in `GET /v1/models`. In an ONNX build, prefix the IDs below with `rust-`.
+
+| Model ID | Voices | Download | Build and weights |
+| --- | --- | --- | --- |
+| `phonon-31m-en` | `default` | 65 MB | Default build, [Gradium Phonon Q8](https://huggingface.co/gradium/phonon-31m-en), Apache 2.0 |
+| `pocket-tts` | `alba`, `marius` | 232 MB | Default build, [Kyutai Pocket TTS](https://huggingface.co/kyutai/pocket-tts-without-voice-cloning), CC BY 4.0. This release uses preset voices and has no cloning interface. |
+| `vibevoice-realtime-0.5b` | `en-Emma_woman`, `en-Davis_man` | 2.05 GB | Enable `candle-tts` for [Microsoft VibeVoice Realtime](https://huggingface.co/microsoft/VibeVoice-Realtime-0.5B), MIT. The bundle includes the [Qwen2.5 tokenizer](https://huggingface.co/Qwen/Qwen2.5-0.5B) and [Microsoft voice presets](https://github.com/microsoft/VibeVoice/tree/16fb2cb1217c9934a886e1948ffb06120caa2df5/demo/voices/streaming_model). |
+
+The first two engines run in Rust through `ptts` and `xn`. For online installation of all three, build with `--features https,candle-tts`. For offline imports, keep the `voices/` subdirectory inside the VibeVoice bundle. Download sizes are decimal and exclude runtime memory.
+
+```sh
+soulsteads-voice install phonon-31m-en pocket-tts
+soulsteads-voice serve
+```
+
+In a second terminal, request a raw stream. The output file has no WAV header.
+
+```sh
+curl -fsS --no-buffer http://127.0.0.1:8765/v1/audio/speech \
+  -H 'Content-Type: application/json' \
+  -d '{"model":"pocket-tts","voice":"alba","input":"Hello from Soulsteads.","response_format":"pcm"}' \
+  --output hello.pcm
+```
+
+Read the response as 24 kHz mono signed little-endian PCM16. HTTP chunk boundaries can split samples. WAV, MP3 and other encoded responses wait for the complete utterance. A client disconnect or an interrupted live turn drops the playback queue and stops generation at the next audio callback. Initial model loading and a running inference step can still take time. A failure after audio starts terminates the stream.
 
 ### NVIDIA Nemotron 3.5 ASR Streaming 0.6B
 
@@ -256,7 +284,7 @@ Connect a WebSocket to `ws://127.0.0.1:8765/v1/voice/realtime`. Send an initial 
 
 After `ready`, send continuous binary mono PCM16 little-endian at 16 kHz, including silence, ideally 640 bytes every 20 ms. Keep recording during playback. Use acoustic echo cancellation or headphones. Earshot implements WebRTC voice detection in Rust. It responds to any speaker. It confirms 100 ms of speech with 200 ms of pre-roll and ends after 500 ms of silence by default. Adjust `[vad]` for live sessions. Continuous speech is split at 60 seconds.
 
-Text events carry a `type` of `speech_started`, `speech_stopped`, `transcript`, `reply`, `interrupted`, `done` or `error`. Play binary output frames as 24 kHz mono PCM16. **Flush client playback immediately on `interrupted`.** The client may also send `{"type":"interrupt"}`. The server cancels the pending turn and drops stale output. Native inference already executing may finish in its worker. Cancelling an A2A HTTP call does not guarantee cancellation of remote work. Recognition happens at the end of each utterance and replies are synthesized in short sections.
+Text events carry a `type` of `speech_started`, `speech_stopped`, `transcript`, `reply`, `interrupted`, `done` or `error`. Play binary output frames as 24 kHz mono PCM16. **Flush client playback immediately on `interrupted`.** The client may also send `{"type":"interrupt"}`. The server cancels the pending turn and drops stale output. Phonon, Pocket TTS and VibeVoice Realtime stop at an audio callback. Buffered engines may finish the current phrase in their worker. Cancelling an A2A HTTP call does not guarantee cancellation of remote work. Recognition happens at the end of each utterance and replies are synthesized in short sections.
 
 ### Tune voice activity and interruptions
 
@@ -313,6 +341,10 @@ cargo test --workspace --locked
 cargo test --release --locked local_audio_round_trip -- --ignored
 # On Unix with qwen3-asr and piper installed
 cargo test --release --locked qwen_audio_round_trip -- --ignored
+# With whisper-tiny.en, phonon-31m-en and pocket-tts installed
+cargo test --release --locked streaming_speech_round_trip -- --ignored
+# With vibevoice-realtime-0.5b installed
+cargo test --release --locked --features candle-tts vibevoice_first_chunk -- --ignored
 # With Nemotron streaming and Piper installed
 cargo test --release --locked nemotron_stream_matches -- --ignored
 cargo clippy --locked --all-targets -- -D warnings

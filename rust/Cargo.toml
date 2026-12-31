@@ -15,10 +15,10 @@ candle-tts = ["dep:any-tts"]
 neutts = ["dep:neutts-mini-1"]
 cuda = ["shared", "ort/cuda"]
 coreml = ["shared", "ort/coreml"]
-livekit = ["sherpa-onnx?/shared", "dep:livekit", "dep:futures-util"]
+livekit = ["sherpa-onnx?/shared", "dep:livekit"]
 
 [dependencies]
-any-tts = { version = "=0.2.0", optional = true, default-features = false, features = ["qwen3-tts", "omnivoice"] }
+any-tts = { version = "=0.2.0", optional = true, default-features = false, features = ["qwen3-tts", "omnivoice", "vibevoice"] }
 anyhow = "1"
 axum = { version = "0.8", features = ["multipart", "ws"] }
 base64 = "0.22"
@@ -30,12 +30,13 @@ ffai-core = "0.9.3"
 ffai-mercury = { version = "=1.2.3", default-features = false }
 flacenc = { version = "0.5.1", default-features = false }
 fs2 = "0.4"
-futures-util = { version = "0.3", optional = true }
+futures-util = { version = "0.3", default-features = false, features = ["std"] }
 hound = "3.5"
 indexmap = { version = "2", features = ["serde"] }
 livekit = { version = "0.15", optional = true, features = ["rustls-tls-native-roots"] }
 neutts-mini-1 = { version = "0.2.0", optional = true }
 opus-pure = "0.2.7"
+ptts = { version = "=0.10.2", features = ["hf"], default-features = false }
 ort = { optional = true, version = "=2.0.0-rc.15", default-features = false, features = ["std", "api-17"] }
 # Use the ONNX Runtime linked by sherpa-onnx.
 ort-sys = { optional = true, version = "=2.0.0-rc.15", default-features = false, features = ["disable-linking"] }
@@ -54,6 +55,7 @@ tempfile = "3"
 tokio = { version = "1", features = ["full"] }
 toml = "0.9"
 uuid = { version = "1", features = ["v4"] }
+xn = "=0.2.17"
 
 # This engine uses Unix memory mapping and provides its own Rust CPU kernels.
 [target.'cfg(unix)'.dependencies]

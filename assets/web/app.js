@@ -175,6 +175,7 @@ function showDetails(m) {
     ["Languages", m.languages],
     ["Language hints", m.hints?.join(", ")],
     ["Named voices", m.voices?.join(", ")],
+    ["Streaming output", m.streaming_pcm ? "24 kHz mono PCM16 · speed 1" : null],
     ["Archive SHA-256", m.sha256],
     ...Object.entries(m.checksums || {}).map(([file, hash]) => [file+" SHA-256",hash]),
   ];

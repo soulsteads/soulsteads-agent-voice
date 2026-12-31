@@ -505,3 +505,163 @@ async fn nemotron_stream_matches_upload_with_fragmented_pcm() -> Result<()> {
     }
     Ok(())
 }
+
+#[tokio::test]
+#[ignore = "requires Rust Phonon, Pocket TTS and Whisper Tiny English weights"]
+async fn streaming_speech_round_trip() -> Result<()> {
+    let prefix = if cfg!(feature = "onnx") { "rust-" } else { "" };
+    let mut config = Config::default();
+    if let Some(dir) = std::env::var_os("VOICE_TEST_MODEL_DIR") {
+        config.model_dir = dir.into();
+    }
+    let app = Arc::new(Service::new(config)?);
+    let base = listen(api(app.clone())).await?;
+    for (model, voice, format) in [
+        ("phonon-31m-en", "default", "pcm"),
+        ("pocket-tts", "alba", "pcm"),
+        ("pocket-tts", "marius", "wav"),
+    ] {
+        let mut response=app.http.post(format!("{base}/v1/audio/speech"))
+            .json(&json!({"input":"The sky is blue and the sun is shining today.", "model":format!("{prefix}{model}"),"voice":voice,"response_format":format}))
+            .send().await?.error_for_status()?;
+        let wav = if format == "pcm" {
+            assert_eq!(response.headers()["content-type"], "audio/pcm");
+            let first = response.chunk().await?.unwrap();
+            let rest = response.bytes().await?;
+            assert!(!first.is_empty() && !rest.is_empty());
+            let bytes = [first, rest].concat();
+            assert_eq!(bytes.len() % 2, 0);
+            let samples: Vec<_> = bytes
+                .as_chunks::<2>()
+                .0
+                .iter()
+                .copied()
+                .map(i16::from_le_bytes)
+                .collect();
+            audio::wav(&samples, 24000)?
+        } else {
+            response.bytes().await?.to_vec()
+        };
+        assert!(wav.starts_with(b"RIFF"));
+        let form = Form::new()
+            .part("file", Part::bytes(wav).file_name("sample.wav"))
+            .text("model", format!("{prefix}whisper-tiny.en"));
+        let result: Value = app
+            .http
+            .post(format!("{base}/v1/audio/transcriptions"))
+            .multipart(form)
+            .send()
+            .await?
+            .error_for_status()?
+            .json()
+            .await?;
+        eprintln!("{model} {voice}: {result}");
+        assert!(
+            result["text"]
+                .as_str()
+                .unwrap()
+                .to_lowercase()
+                .contains("sun is shining")
+        );
+    }
+    Ok(())
+}
+
+#[cfg(feature = "candle-tts")]
+#[tokio::test]
+#[ignore = "requires installed VibeVoice Realtime weights"]
+async fn vibevoice_first_chunk() -> Result<()> {
+    let mut config = Config::default();
+    if let Some(dir) = std::env::var_os("VOICE_TEST_MODEL_DIR") {
+        config.model_dir = dir.into();
+    }
+    let name = if cfg!(feature = "onnx") {
+        "rust-vibevoice-realtime-0.5b"
+    } else {
+        "vibevoice-realtime-0.5b"
+    };
+    let app = Arc::new(Service::new(config)?);
+    for voice in ["default", "en-Davis_man"] {
+        let mut audio = remote::synthesize(
+            app.clone(),
+            name.into(),
+            "Hello, how are you today?".into(),
+            voice.into(),
+            1.,
+            "s16le",
+            None,
+        )
+        .await?;
+        let chunk = audio.next().await?.unwrap();
+        assert!(!chunk.is_empty() && chunk.len().is_multiple_of(2));
+        drop(audio);
+        tokio::time::timeout(std::time::Duration::from_secs(60), async {
+            while app.models[name].model.try_lock().is_err() {
+                tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+            }
+        })
+        .await?;
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn streaming_voice_choices_and_validation() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let app = Arc::new(Service::new(Config {
+        model_dir: tmp.path().into(),
+        ..Default::default()
+    })?);
+    let base = listen(api(app.clone())).await?;
+    let library: Value = app
+        .http
+        .get(format!("{base}/api/library"))
+        .send()
+        .await?
+        .json()
+        .await?;
+    for (family, voices) in [
+        ("rust-phonon", vec!["default"]),
+        ("rust-pocket", vec!["alba", "marius"]),
+        #[cfg(feature = "candle-tts")]
+        ("rust-vibevoice", vec!["en-Emma_woman", "en-Davis_man"]),
+    ] {
+        let (id, entry) = app
+            .models
+            .iter()
+            .find(|(_, m)| m.bundle.family == family)
+            .unwrap();
+        let preset = library["models"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|m| m["id"] == *id)
+            .unwrap();
+        assert_eq!(preset["voices"], json!(voices));
+        assert_eq!(preset["streaming_pcm"], true);
+        fs::create_dir(tmp.path().join(&entry.bundle.directory))?;
+        let models: Value = app
+            .http
+            .get(format!("{base}/v1/models"))
+            .send()
+            .await?
+            .json()
+            .await?;
+        let installed = models["data"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|model| model["id"] == *id)
+            .unwrap();
+        assert_eq!(installed["voices"], preset["voices"]);
+        assert_eq!(installed["streaming_pcm"], true);
+        for (voice, speed) in [("../other", 1.), ("default", 1.5)] {
+            let response=app.http.post(format!("{base}/v1/audio/speech"))
+                .json(&json!({"model":id,"input":"Hello","voice":voice,"speed":speed,"response_format":"pcm"}))
+                .send().await?;
+            assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+        }
+        assert!(entry.model.lock().unwrap().is_none());
+    }
+    Ok(())
+}

@@ -39,7 +39,7 @@ task = "tts"
 model = "mlx-community/OmniVoice-bfloat16"
 base_url = "http://127.0.0.1:8101/v1"
 
-[servers.pocket-tts]
+[servers.pocket-tts-mlx]
 task = "tts"
 model = "mlx-community/pocket-tts"
 base_url = "http://127.0.0.1:8101/v1"

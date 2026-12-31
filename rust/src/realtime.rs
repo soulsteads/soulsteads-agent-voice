@@ -88,7 +88,7 @@ impl Pipeline {
             .ask(&self.app, &self.agent, text)
             .await
     }
-    async fn speak(&self, text: String, format: &'static str) -> Result<Vec<u8>, Error> {
+    async fn speak(&self, text: String, format: &'static str) -> Result<synthesis::Chunks, Error> {
         remote::synthesize(
             self.app.clone(),
             self.tts.clone(),
@@ -111,17 +111,43 @@ impl Pipeline {
                 .await
                 .map_err(|_| upstream())?;
             for part in phrases(&reply) {
-                let audio = self.speak(part, "s16le").await?;
-                for frame in audio.chunks(960) {
-                    tx.send(Output::Audio(frame.to_vec()))
-                        .await
-                        .map_err(|_| upstream())?;
-                    tokio::time::sleep(Duration::from_millis(20)).await;
-                }
+                play(self.speak(part, "s16le").await?, tx).await?;
             }
         }
         Ok(())
     }
+}
+
+// Inference chunks need not coincide with the 20 ms frames used by LiveKit.
+// Carry partial frames across callbacks and let the transport pad only the tail.
+async fn play(mut audio: synthesis::Chunks, tx: &mpsc::Sender<Output>) -> Result<(), Error> {
+    const FRAME: usize = 960;
+    let mut frame = Vec::with_capacity(FRAME);
+    let mut clock = tokio::time::interval(Duration::from_millis(20));
+    clock.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    while let Some(chunk) = audio.next().await? {
+        let mut remaining = chunk.as_slice();
+        while !remaining.is_empty() {
+            let n = (FRAME - frame.len()).min(remaining.len());
+            frame.extend_from_slice(&remaining[..n]);
+            remaining = &remaining[n..];
+            if frame.len() == FRAME {
+                clock.tick().await;
+                tx.send(Output::Audio(frame))
+                    .await
+                    .map_err(|_| upstream())?;
+                frame = Vec::with_capacity(FRAME);
+            }
+        }
+    }
+    if !frame.is_empty() {
+        clock.tick().await;
+        tx.send(Output::Audio(frame))
+            .await
+            .map_err(|_| upstream())?;
+    }
+    clock.tick().await;
+    Ok(())
 }
 
 fn phrases(text: &str) -> Vec<String> {
@@ -177,7 +203,7 @@ pub async fn turn(State(app): State<App>, form: Multipart) -> Result<Response, E
         return Err(bad("No speech detected"));
     }
     let reply = pipeline.reply(&text).await?;
-    let data = pipeline.speak(reply, format).await?;
+    let data = pipeline.speak(reply, format).await?.collect().await?;
     Ok(([(header::CONTENT_TYPE, mime)], data).into_response())
 }
 
@@ -360,6 +386,25 @@ async fn run(app: App, socket: &mut WebSocket) -> Result<(), Error> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn playback_preserves_samples_across_chunk_boundaries() -> Result<()> {
+        let (tx, rx) = mpsc::channel(2);
+        tx.send(vec![1; 640]).await.unwrap();
+        tx.send(vec![2; 1280 + 22]).await.unwrap();
+        drop(tx);
+        let (out, mut frames) = mpsc::channel(3);
+        play(synthesis::Chunks::Streaming { rx, worker: None }, &out).await?;
+        for expected in [
+            [vec![1; 640], vec![2; 320]].concat(),
+            vec![2; 960],
+            vec![2; 22],
+        ] {
+            assert!(matches!(frames.try_recv(),Ok(Output::Audio(frame)) if frame==expected));
+        }
+        assert!(frames.try_recv().is_err());
+        Ok(())
+    }
 
     #[test]
     fn chunks_bound_unicode_without_dropping_text() {

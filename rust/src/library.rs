@@ -149,22 +149,28 @@ async fn list(State(app): State<App>) -> Json<Value> {
             .filter(|(_, v)| *v == id)
             .map(|(k, _)| k)
             .collect();
+        let streaming = local_tts::voices(&b.family);
         let voices: Vec<_> = if b.family == "pocket-tts-int8" {
             native::pocket_voices(&app.config, b).into_keys().collect()
         } else {
-            vec![]
+            streaming
+                .unwrap_or_default()
+                .iter()
+                .map(|s| s.to_string())
+                .collect()
         };
         let loaded = m.model.try_lock().map(|v| v.is_some()).unwrap_or(true);
         let runtime = match b.family.as_str() {
+            "rust-phonon" | "rust-pocket" => "Rust · ptts",
             "rust-nemotron" => "Rust · FastConformer RNN-T",
             "rust-qwen3-asr" => "Rust · Qwen ASR",
-            "rust-piper" | "rust-whisper" => "Rust · Candle",
+            "rust-vibevoice" | "rust-piper" | "rust-whisper" => "Rust · Candle",
             _ => "Sherpa ONNX",
         };
         models.push(json!({
             "id":id, "title":b.title, "aliases":aliases, "publisher":b.publisher,
             "languages":b.languages, "task":b.task, "size":b.archive_size,
-            "installed":app.installed(m), "hints":b.language_hints, "voices":voices,
+            "installed":app.installed(m), "hints":b.language_hints, "voices":voices, "streaming_pcm":streaming.is_some(),
             "downloadable":cfg!(feature="https"), "loaded":loaded, "runtime":runtime,
             "sha256":b.sha256, "sources":b.sources(),
             "checksums":b.files.iter().map(|f|(&f.name,&f.sha256)).collect::<BTreeMap<_,_>>()
@@ -351,7 +357,15 @@ pub fn install(app: &Service, name: &str, source: Option<&std::path::Path>) -> R
         fs::create_dir(&dir)?;
         let mut done = 0;
         for part in &b.files {
-            let mut file = fs::File::create_new(dir.join(&part.name))?;
+            let path = std::path::Path::new(&part.name);
+            ensure!(
+                path.components()
+                    .all(|c| matches!(c, std::path::Component::Normal(_))),
+                "Invalid model path"
+            );
+            let path = dir.join(path);
+            fs::create_dir_all(path.parent().context("Missing parent directory")?)?;
+            let mut file = fs::File::create_new(path)?;
             let response = open(&part.url, &format!("{}/{}", b.directory, part.name))?;
             verify(response, &mut file, part.size, &part.sha256, &|state, n| {
                 progress(state, done + n)
@@ -470,7 +484,8 @@ mod tests {
             .unwrap();
         let id = id.clone();
         let partdir = mirror.join(&entry.bundle.directory);
-        fs::create_dir_all(&partdir)?;
+        entry.bundle.files[0].name = "voices/preset.pt".into();
+        fs::create_dir_all(partdir.join("voices"))?;
         for f in &mut entry.bundle.files {
             f.sha256 = format!("{:x}", Sha256::digest(b"abc"));
             f.size = 3;

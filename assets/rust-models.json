@@ -277,5 +277,128 @@
         "size": 742090464
       }
     ]
+  },
+  "phonon-31m-en": {
+    "task": "tts",
+    "directory": "rust-phonon-31m-en",
+    "family": "rust-phonon",
+    "title": "Phonon 31M English Q8",
+    "publisher": "Gradium",
+    "languages": "English",
+    "archive_size": 65062446,
+    "files": [
+      {
+        "name": "config.json",
+        "url": "https://huggingface.co/gradium/phonon-31m-en/resolve/a924866d9e6e2ad91fc3c797d3ef28587f021026/config.json",
+        "sha256": "b5d0f88353638370d94035b7d73d7d6577c0554d78f8d7ecfd40490aae39ae85",
+        "size": 4634
+      },
+      {
+        "name": "model.q8.gguf",
+        "url": "https://huggingface.co/gradium/phonon-31m-en/resolve/a924866d9e6e2ad91fc3c797d3ef28587f021026/model.q8.gguf",
+        "sha256": "a7d9aad2cd6dc66473f24a08bc6d2939030ef4d751ef82349361fbef3272dbae",
+        "size": 64512352
+      },
+      {
+        "name": "default-voice.safetensors",
+        "url": "https://huggingface.co/gradium/phonon-31m-en/resolve/a924866d9e6e2ad91fc3c797d3ef28587f021026/default-voice.safetensors",
+        "sha256": "dc537478eaadc1a5257fcda2e3501ab81e14c111a5d95a5838f350db2afd0f1a",
+        "size": 256136
+      },
+      {
+        "name": "tokenizer.json",
+        "url": "https://huggingface.co/gradium/phonon-31m-en/resolve/a924866d9e6e2ad91fc3c797d3ef28587f021026/tokenizer.json",
+        "sha256": "691a00068fa7b989f2f3e5ae5daa2d1a5bb319f2d5360deafcfb19a8bb6e7936",
+        "size": 277967
+      },
+      {
+        "name": "LICENSE",
+        "url": "https://huggingface.co/gradium/phonon-31m-en/resolve/a924866d9e6e2ad91fc3c797d3ef28587f021026/LICENSE",
+        "sha256": "c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4",
+        "size": 11357
+      }
+    ]
+  },
+  "pocket-tts": {
+    "task": "tts",
+    "directory": "rust-pocket-tts",
+    "family": "rust-pocket",
+    "title": "Pocket TTS English",
+    "publisher": "Kyutai",
+    "languages": "English",
+    "archive_size": 231762520,
+    "files": [
+      {
+        "name": "tokenizer.json",
+        "url": "https://huggingface.co/kyutai/pocket-tts-without-voice-cloning/resolve/0fc18535ef60b43603130f82832a2b6dbbe6b04b/languages/english/tokenizer.json",
+        "sha256": "f498428e1eafee50492f7be13dc9bfafcfc12e508cd0eb1b01c92ecd5d8c6687",
+        "size": 245020
+      },
+      {
+        "name": "alba.safetensors",
+        "url": "https://huggingface.co/kyutai/pocket-tts-without-voice-cloning/resolve/0fc18535ef60b43603130f82832a2b6dbbe6b04b/languages/english/embeddings/alba.safetensors",
+        "sha256": "5850f417028fb2bf6de31e5e395e56ee7a21ac0e52ef31aebd4a6a2847d72e9c",
+        "size": 6244152
+      },
+      {
+        "name": "marius.safetensors",
+        "url": "https://huggingface.co/kyutai/pocket-tts-without-voice-cloning/resolve/0fc18535ef60b43603130f82832a2b6dbbe6b04b/languages/english/embeddings/marius.safetensors",
+        "sha256": "05621a1fa88bfe110063dd6fd206d0262891e374a36a04edc309317e961f14c9",
+        "size": 6244152
+      },
+      {
+        "name": "model.safetensors",
+        "url": "https://huggingface.co/kyutai/pocket-tts-without-voice-cloning/resolve/0fc18535ef60b43603130f82832a2b6dbbe6b04b/languages/english/model.safetensors",
+        "sha256": "4c56cbd171c63e8a26ea61f5d48b8a0cd8f3c51f4652c0ab9a19bfcced8c931d",
+        "size": 219029196
+      }
+    ]
+  },
+  "vibevoice-realtime-0.5b": {
+    "task": "tts",
+    "directory": "rust-vibevoice-realtime-0.5b",
+    "family": "rust-vibevoice",
+    "title": "VibeVoice Realtime 0.5B",
+    "publisher": "Microsoft",
+    "languages": "English",
+    "archive_size": 2048181358,
+    "files": [
+      {
+        "name": "config.json",
+        "url": "https://huggingface.co/microsoft/VibeVoice-Realtime-0.5B/resolve/6bce5f06044837fe6d2c5d7a71a84f0416bd57e4/config.json",
+        "sha256": "caee2691e790b04054bbe14a753b40149fa7c0c16fadb58d9adf5412343dcf57",
+        "size": 2117
+      },
+      {
+        "name": "preprocessor_config.json",
+        "url": "https://huggingface.co/microsoft/VibeVoice-Realtime-0.5B/resolve/6bce5f06044837fe6d2c5d7a71a84f0416bd57e4/preprocessor_config.json",
+        "sha256": "ebf514b5d30a012e5ae00d9a19d01e735e35b27768c3926d980815db8fa742e5",
+        "size": 360
+      },
+      {
+        "name": "tokenizer.json",
+        "url": "https://huggingface.co/Qwen/Qwen2.5-0.5B/resolve/060db6499f32faf8b98477b0a26969ef7d8b9987/tokenizer.json",
+        "sha256": "c0382117ea329cdf097041132f6d735924b697924d6f6fc3945713e96ce87539",
+        "size": 7031645
+      },
+      {
+        "name": "model.safetensors",
+        "url": "https://huggingface.co/microsoft/VibeVoice-Realtime-0.5B/resolve/6bce5f06044837fe6d2c5d7a71a84f0416bd57e4/model.safetensors",
+        "sha256": "7758b150b8139deb48ac1ff6f181f745c8fedd5511232fd974b3eb217d83b514",
+        "size": 2035332888
+      },
+      {
+        "name": "voices/en-Emma_woman.pt",
+        "url": "https://raw.githubusercontent.com/microsoft/VibeVoice/16fb2cb1217c9934a886e1948ffb06120caa2df5/demo/voices/streaming_model/en-Emma_woman.pt",
+        "sha256": "75b15c481e0d848991f1789620aa9929c583ec2c5f701f8152362cf74498bbf8",
+        "size": 3343090
+      },
+      {
+        "name": "voices/en-Davis_man.pt",
+        "url": "https://raw.githubusercontent.com/microsoft/VibeVoice/16fb2cb1217c9934a886e1948ffb06120caa2df5/demo/voices/streaming_model/en-Davis_man.pt",
+        "sha256": "67561d63bfa2153616e4c02fd967007c182593fc53738a6ad94bf5f84e8832ac",
+        "size": 2471258
+      }
+    ]
   }
 }

@@ -35,7 +35,7 @@ pub async fn schema() -> Json<Value> {
         ),
         (
             "audio/speech",
-            "Generate speech",
+            "Generate speech. Phonon, Pocket TTS and VibeVoice Realtime stream 24 kHz mono PCM16 with response_format=pcm.",
             "application/json",
             speech,
             audio.clone(),

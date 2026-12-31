@@ -6,6 +6,7 @@ mod audio;
 mod cohere;
 mod docs;
 mod library;
+mod local_tts;
 mod native;
 mod nemotron;
 #[cfg(feature = "onnx")]
@@ -16,6 +17,7 @@ mod remote;
 mod room;
 mod sdk;
 mod streaming;
+mod synthesis;
 mod vad;
 
 use anyhow::{Result, ensure};
@@ -395,6 +397,9 @@ async fn models(State(app): State<App>) -> Json<Value> {
         if entry.bundle.family == "pocket-tts-int8" {
             let voices = native::pocket_voices(&app.config, &entry.bundle);
             item["voices"] = json!(voices.keys().collect::<Vec<_>>());
+        } else if let Some(voices) = local_tts::voices(&entry.bundle.family) {
+            item["voices"] = json!(voices);
+            item["streaming_pcm"] = json!(true);
         }
         data.push(item.clone());
         for (alias, target) in &app.config.openai.models {

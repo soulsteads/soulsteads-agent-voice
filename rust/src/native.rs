@@ -21,6 +21,8 @@ use std::{
 pub fn catalog() -> Result<IndexMap<String, Bundle>> {
     let mut rust: IndexMap<String, Bundle> =
         serde_json::from_str(include_str!("../../assets/rust-models.json"))?;
+    #[cfg(not(feature = "candle-tts"))]
+    rust.shift_remove("vibevoice-realtime-0.5b");
     #[cfg(not(unix))]
     rust.shift_remove("qwen3-asr");
     #[cfg(unix)]
@@ -47,6 +49,10 @@ pub struct Entry {
 }
 
 pub enum Model {
+    #[cfg(feature = "candle-tts")]
+    VibeVoice(Box<dyn any_tts::TtsModel>),
+    Phonon(ptts::synth::Synth),
+    Pocket(Box<crate::local_tts::Pocket>),
     Nemotron(std::sync::Arc<crate::nemotron::Engine>),
     Whisper(Box<WhisperCandle>),
     #[cfg(unix)]
@@ -60,6 +66,23 @@ impl Entry {
     pub fn load(&self, name: &str, config: &Config, language: &str) -> Result<Model> {
         let root = config.model_dir.join(&self.bundle.directory);
         match self.bundle.family.as_str() {
+            #[cfg(feature = "candle-tts")]
+            "rust-vibevoice" => {
+                use any_tts::{DeviceSelection, ModelType, TtsConfig};
+                let cfg = TtsConfig::new(ModelType::VibeVoiceRealtime)
+                    .with_device(DeviceSelection::Cpu)
+                    .with_model_path(root.to_string_lossy());
+                let model = any_tts::load_model(cfg)?;
+                ensure!(
+                    model.sample_rate() == 24000 && model.supports_streaming(),
+                    "Expected streaming 24 kHz VibeVoice"
+                );
+                Ok(Model::VibeVoice(model))
+            }
+            "rust-phonon" => Ok(Model::Phonon(crate::local_tts::phonon(&root)?)),
+            "rust-pocket" => Ok(Model::Pocket(Box::new(crate::local_tts::Pocket::load(
+                &root,
+            )?))),
             "rust-nemotron" => Ok(Model::Nemotron(std::sync::Arc::new(
                 crate::nemotron::Engine::load(&root.join(&self.bundle.files[0].name))?,
             ))),
@@ -227,7 +250,9 @@ mod tests {
         let entries = catalog()?;
         assert_eq!(
             entries.len(),
-            6 + usize::from(cfg!(unix)) + if cfg!(feature = "onnx") { 48 } else { 0 }
+            8 + usize::from(cfg!(unix))
+                + usize::from(cfg!(feature = "candle-tts"))
+                + if cfg!(feature = "onnx") { 48 } else { 0 }
         );
         #[cfg(unix)]
         {
@@ -250,8 +275,10 @@ mod tests {
             assert_eq!(b.archive_size, b.files.iter().map(|f| f.size).sum::<u64>());
             for f in &b.files {
                 assert_eq!(
-                    Path::new(&f.name).file_name().and_then(|v| v.to_str()),
-                    Some(f.name.as_str())
+                    Path::new(f.name.strip_prefix("voices/").unwrap_or(&f.name))
+                        .file_name()
+                        .and_then(|v| v.to_str()),
+                    Some(f.name.strip_prefix("voices/").unwrap_or(&f.name))
                 );
                 assert!(f.url.starts_with("https://"));
                 assert_eq!(f.sha256.len(), 64);

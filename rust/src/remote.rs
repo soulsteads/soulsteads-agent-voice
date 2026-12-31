@@ -331,7 +331,7 @@ pub async fn speech(State(app): State<App>, Json(body): Json<Speech>) -> Result<
         body.instructions,
     )
     .await?;
-    Ok(([(header::CONTENT_TYPE, mime)], data).into_response())
+    Ok(([(header::CONTENT_TYPE, mime)], data.body().await?).into_response())
 }
 
 pub async fn synthesize(
@@ -342,7 +342,7 @@ pub async fn synthesize(
     speed: f32,
     format: &'static str,
     instructions: Option<String>,
-) -> Result<Vec<u8>, Error> {
+) -> Result<synthesis::Chunks, Error> {
     app.check(&name, "tts")?;
     if input.trim().is_empty()
         || input.chars().count() > 4096
@@ -378,6 +378,17 @@ pub async fn synthesize(
         if instructions.is_some() {
             return Err(bad("Speech instructions unsupported by local preset"));
         }
+        if let Some(stream) = synthesis::start(&app, &name, &input, &voice, speed)? {
+            if format == "s16le" {
+                return Ok(stream);
+            }
+            let pcm = stream.collect().await?;
+            return spawn_blocking(move || audio::encode(pcm, 24000, format))
+                .await
+                .map_err(internal)?
+                .map(synthesis::Chunks::once)
+                .map_err(|_| upstream());
+        }
         None
     };
     spawn_blocking(move || {
@@ -410,4 +421,5 @@ pub async fn synthesize(
     })
     .await
     .map_err(internal)?
+    .map(synthesis::Chunks::once)
 }
