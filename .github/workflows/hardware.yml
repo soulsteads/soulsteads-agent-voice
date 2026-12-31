@@ -1,0 +1,47 @@
+name: Rust audio hardware
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  audio:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-24.04
+            features: vulkan,webgpu
+          - os: macos-latest
+            features: metal,candle-tts
+    runs-on: ${{ matrix.os }}
+    env:
+      CARGO_PROFILE_DEV_DEBUG: 0
+      CARGO_INCREMENTAL: 0
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: true
+          persist-credentials: false
+      - name: Select stable Rust
+        run: rustup update stable --no-self-update
+      - name: Install Vulkan compiler and software driver
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y glslc libvulkan-dev mesa-vulkan-drivers
+      - name: Test the portable build
+        run: cargo +stable test --locked
+      - name: Test native backends
+        run: cargo +stable test --locked --features "${{ matrix.features }}"
+      - name: Display compiled devices
+        run: cargo +stable run --locked --features "${{ matrix.features }}" -- hardware
+      - name: Verify Vulkan and WebGPU calculations
+        if: runner.os == 'Linux'
+        run: |
+          export XDG_RUNTIME_DIR="$(mktemp -d)"
+          cargo +stable test --locked --features "${{ matrix.features }}" -- --ignored webgpu_projection vulkan_projection
