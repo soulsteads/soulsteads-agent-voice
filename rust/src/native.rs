@@ -64,6 +64,7 @@ impl Entry {
             "rust-whisper" | "rust-wav2vec2" | "rust-vibevoice" => {
                 Some(serde_json::json!(config.candle_device))
             }
+            "chatterbox" | "chatterbox-turbo" => Some(serde_json::json!(config.provider)),
             _ => None,
         }
     }
@@ -255,7 +256,7 @@ mod tests {
             entries.len(),
             16 + usize::from(cfg!(unix))
                 + usize::from(cfg!(feature = "candle-tts"))
-                + if cfg!(feature = "onnx") { 48 } else { 0 }
+                + if cfg!(feature = "onnx") { 50 } else { 0 }
         );
         #[cfg(unix)]
         {

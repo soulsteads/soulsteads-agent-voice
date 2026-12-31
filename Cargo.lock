@@ -4633,6 +4633,7 @@ dependencies = [
  "symphonia",
  "tar",
  "tempfile",
+ "tokenizers 0.23.2",
  "tokio",
  "tokio-tungstenite",
  "toml 0.9.12+spec-1.1.0",

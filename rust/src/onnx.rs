@@ -9,7 +9,34 @@ use sherpa_onnx::{
 #[cfg(test)]
 use std::{collections::BTreeMap, path::PathBuf};
 
+pub fn session(path: &std::path::Path, config: &Config) -> Result<ort::session::Session> {
+    use ort::session::Session;
+    // ort permits a single environment per process, even after unloading a model.
+    static ENV: std::sync::LazyLock<ort::Result<ort::environment::Environment>> =
+        std::sync::LazyLock::new(|| ort::init().build());
+    let env = ENV.as_ref().map_err(|e| anyhow::anyhow!("{e}"))?;
+
+    let mut b = Session::builder(env)?
+        .with_intra_threads(config.threads as usize)
+        .map_err(|e| anyhow::anyhow!("{e}"))?;
+    let ep: Option<ort::ep::ExecutionProviderDispatch> = match config.provider.as_str() {
+        #[cfg(feature = "cuda")]
+        "cuda" => Some(ort::ep::CUDA::default().build()),
+        #[cfg(feature = "coreml")]
+        "coreml" => Some(ort::ep::CoreML::default().build()),
+        "cpu" => None,
+        _ => anyhow::bail!("Build with the matching CUDA or CoreML feature"),
+    };
+    if let Some(ep) = ep {
+        b = b
+            .with_execution_providers([ep.error_on_failure()])
+            .map_err(|e| anyhow::anyhow!("{e}"))?;
+    }
+    Ok(b.commit_from_file(path)?)
+}
+
 pub enum Model {
+    Chatterbox(Box<crate::chatterbox::Engine>),
     Asr(OfflineRecognizer),
     Nano(Box<crate::cohere::Nano>),
     Tts(OfflineTts),
@@ -36,6 +63,11 @@ impl Entry {
         );
         let root = config.model_dir.join(&self.bundle.directory);
         let family = self.bundle.family.as_str();
+        if crate::chatterbox::supports(family) {
+            return Ok(Model::Chatterbox(Box::new(
+                crate::chatterbox::Engine::load(&root, family, config)?,
+            )));
+        }
         let file = |key: &str| Some(root.join(key).to_string_lossy().into_owned());
         if self.bundle.task == "stt" {
             if family == "cohere-transcribe-2-nano" {

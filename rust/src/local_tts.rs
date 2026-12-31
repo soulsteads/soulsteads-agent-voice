@@ -14,12 +14,24 @@ use std::path::Path;
 use xn::{Backend, Tensor, Unquantized};
 
 /// Streaming presets list their default speaker first.
-pub fn voices(family: &str) -> Option<&'static [&'static str]> {
+pub fn voices<'a>(family: &str, _config: &'a crate::Config) -> Option<Vec<&'a str>> {
     match family {
-        "rust-phonon" => Some(&["default"]),
-        "rust-pocket" => Some(&["alba", "marius"]),
+        "rust-phonon" => Some(vec!["default"]),
+        "rust-pocket" => Some(vec!["alba", "marius"]),
         #[cfg(feature = "candle-tts")]
-        "rust-vibevoice" => Some(&["en-Emma_woman", "en-Davis_man"]),
+        "rust-vibevoice" => Some(vec!["en-Emma_woman", "en-Davis_man"]),
+        #[cfg(feature = "onnx")]
+        family if crate::chatterbox::supports(family) => Some(
+            std::iter::once("default")
+                .chain(
+                    _config
+                        .chatterbox_voices
+                        .keys()
+                        .map(String::as_str)
+                        .filter(|&name| name != "default"),
+                )
+                .collect(),
+        ),
         _ => None,
     }
 }

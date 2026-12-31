@@ -550,5 +550,147 @@
       "zh"
     ],
     "model_file": "model.int8.onnx"
+  },
+  "chatterbox": {
+    "task": "tts",
+    "directory": "chatterbox-onnx-q4",
+    "family": "chatterbox",
+    "title": "Chatterbox Original",
+    "publisher": "Resemble AI",
+    "languages": "English",
+    "archive_size": 1549026764,
+    "files": [
+      {
+        "name": "default_voice.wav",
+        "url": "https://huggingface.co/onnx-community/chatterbox-ONNX/resolve/3cab09af388d3f02bba43443fce88c1f4525ac43/default_voice.wav",
+        "sha256": "3ebc531cdaba358a327099c1c4f0448026719957bcf4d8e9868767f227e02f4e",
+        "size": 714320
+      },
+      {
+        "name": "tokenizer.json",
+        "url": "https://huggingface.co/onnx-community/chatterbox-ONNX/resolve/3cab09af388d3f02bba43443fce88c1f4525ac43/tokenizer.json",
+        "sha256": "ecddf6aaae85e271610a2743409f7e447886957d0b0836687c1eaec5ccac2891",
+        "size": 28543
+      },
+      {
+        "name": "speech_encoder.onnx",
+        "url": "https://huggingface.co/onnx-community/chatterbox-ONNX/resolve/3cab09af388d3f02bba43443fce88c1f4525ac43/onnx/speech_encoder.onnx",
+        "sha256": "8f1c8a0f89b77bf9cd5dd8f2e034eb2c79dc00fe70d41196b28c257643b00ccb",
+        "size": 1184608
+      },
+      {
+        "name": "speech_encoder.onnx_data",
+        "url": "https://huggingface.co/onnx-community/chatterbox-ONNX/resolve/3cab09af388d3f02bba43443fce88c1f4525ac43/onnx/speech_encoder.onnx_data",
+        "sha256": "04431dcef6325c54b02de2219845888b464bcd1f1ac2f8839c2fecd1ed2ef294",
+        "size": 591274880
+      },
+      {
+        "name": "embed_tokens.onnx",
+        "url": "https://huggingface.co/onnx-community/chatterbox-ONNX/resolve/3cab09af388d3f02bba43443fce88c1f4525ac43/onnx/embed_tokens.onnx",
+        "sha256": "160722ec14789f616abdb1e31916cbbf9223c03fde0ab546d64ca74fb72e430b",
+        "size": 13286
+      },
+      {
+        "name": "embed_tokens.onnx_data",
+        "url": "https://huggingface.co/onnx-community/chatterbox-ONNX/resolve/3cab09af388d3f02bba43443fce88c1f4525ac43/onnx/embed_tokens.onnx_data",
+        "sha256": "898c563c3a5ca1b9ea10ce89b0cdcf252b0bb5ab460dfc4eadea003b56e5d2ee",
+        "size": 61640704
+      },
+      {
+        "name": "language_model_q4.onnx",
+        "url": "https://huggingface.co/onnx-community/chatterbox-ONNX/resolve/3cab09af388d3f02bba43443fce88c1f4525ac43/onnx/language_model_q4.onnx",
+        "sha256": "7f8cdca83b2493536cbf3acf421199808a3d68736f55f4eabd20ef8a99da4313",
+        "size": 227911
+      },
+      {
+        "name": "language_model_q4.onnx_data",
+        "url": "https://huggingface.co/onnx-community/chatterbox-ONNX/resolve/3cab09af388d3f02bba43443fce88c1f4525ac43/onnx/language_model_q4.onnx_data",
+        "sha256": "5203d1e83c159316f9923c5c83759f6a34f87be1322ce4ad0facd9fc4aef4790",
+        "size": 353621248
+      },
+      {
+        "name": "conditional_decoder.onnx",
+        "url": "https://huggingface.co/onnx-community/chatterbox-ONNX/resolve/3cab09af388d3f02bba43443fce88c1f4525ac43/onnx/conditional_decoder.onnx",
+        "sha256": "1656d0d31332bae1854839959a3139300ebb67c178651dfa3f8c5fbfa5351351",
+        "size": 6350448
+      },
+      {
+        "name": "conditional_decoder.onnx_data",
+        "url": "https://huggingface.co/onnx-community/chatterbox-ONNX/resolve/3cab09af388d3f02bba43443fce88c1f4525ac43/onnx/conditional_decoder.onnx_data",
+        "sha256": "51d58345a272747665ec9d5bb61e01835258a940e321a288582ac4c18cf01b5a",
+        "size": 533970816
+      }
+    ]
+  },
+  "chatterbox-turbo": {
+    "task": "tts",
+    "directory": "chatterbox-turbo-onnx-q4",
+    "family": "chatterbox-turbo",
+    "title": "Chatterbox Turbo",
+    "publisher": "Resemble AI",
+    "languages": "English",
+    "archive_size": 2258190502,
+    "files": [
+      {
+        "name": "default_voice.wav",
+        "url": "https://huggingface.co/onnx-community/chatterbox-ONNX/resolve/3cab09af388d3f02bba43443fce88c1f4525ac43/default_voice.wav",
+        "sha256": "3ebc531cdaba358a327099c1c4f0448026719957bcf4d8e9868767f227e02f4e",
+        "size": 714320
+      },
+      {
+        "name": "tokenizer.json",
+        "url": "https://huggingface.co/ResembleAI/chatterbox-turbo-ONNX/resolve/d21799bd0354adb85e348b8a0442a8405110a2cf/tokenizer.json",
+        "sha256": "3f04e34bea22f9144d1a19151154095bc9ce0430bf421304f5797e716288a906",
+        "size": 3562272
+      },
+      {
+        "name": "speech_encoder.onnx",
+        "url": "https://huggingface.co/ResembleAI/chatterbox-turbo-ONNX/resolve/d21799bd0354adb85e348b8a0442a8405110a2cf/onnx/speech_encoder.onnx",
+        "sha256": "4d66128037517dd51d370edc9b89ce36d42c75dcbd96e7216c7fb45dfae36045",
+        "size": 1172072
+      },
+      {
+        "name": "speech_encoder.onnx_data",
+        "url": "https://huggingface.co/ResembleAI/chatterbox-turbo-ONNX/resolve/d21799bd0354adb85e348b8a0442a8405110a2cf/onnx/speech_encoder.onnx_data",
+        "sha256": "c9915ff6c529e7bb80983b525255e6744d6c39c7e35b12720925ba99ed0d0a2f",
+        "size": 1044712832
+      },
+      {
+        "name": "embed_tokens.onnx",
+        "url": "https://huggingface.co/ResembleAI/chatterbox-turbo-ONNX/resolve/d21799bd0354adb85e348b8a0442a8405110a2cf/onnx/embed_tokens.onnx",
+        "sha256": "27796e8252f36b463b0421cafdcc35b5f1e670ab0d96c9182f37ac6571c2f4bc",
+        "size": 2058
+      },
+      {
+        "name": "embed_tokens.onnx_data",
+        "url": "https://huggingface.co/ResembleAI/chatterbox-turbo-ONNX/resolve/d21799bd0354adb85e348b8a0442a8405110a2cf/onnx/embed_tokens.onnx_data",
+        "sha256": "a1c37edc6ec6adb655351f02e958da297221b50211c2c01b69312cb6f008a293",
+        "size": 232812544
+      },
+      {
+        "name": "language_model_q4.onnx",
+        "url": "https://huggingface.co/ResembleAI/chatterbox-turbo-ONNX/resolve/d21799bd0354adb85e348b8a0442a8405110a2cf/onnx/language_model_q4.onnx",
+        "sha256": "b39d03d3f8b943b9e60c6fce3fb41191dbc1df4589f913291db1e214eef669b1",
+        "size": 274572
+      },
+      {
+        "name": "language_model_q4.onnx_data",
+        "url": "https://huggingface.co/ResembleAI/chatterbox-turbo-ONNX/resolve/d21799bd0354adb85e348b8a0442a8405110a2cf/onnx/language_model_q4.onnx_data",
+        "sha256": "2c029dc0acf48752473d8c74c72b5ceaaad76b9886fe106eaf2022142d5b5d5e",
+        "size": 204456572
+      },
+      {
+        "name": "conditional_decoder.onnx",
+        "url": "https://huggingface.co/ResembleAI/chatterbox-turbo-ONNX/resolve/d21799bd0354adb85e348b8a0442a8405110a2cf/onnx/conditional_decoder.onnx",
+        "sha256": "8c43f3a1d0ddb1a86e226a244d7cda5396c67f5c6412789c23900c646e3ffc50",
+        "size": 1889468
+      },
+      {
+        "name": "conditional_decoder.onnx_data",
+        "url": "https://huggingface.co/ResembleAI/chatterbox-turbo-ONNX/resolve/d21799bd0354adb85e348b8a0442a8405110a2cf/onnx/conditional_decoder.onnx_data",
+        "sha256": "05f162a519f3e9abaf0b7337ae037f4af8b2b30c4455d39b2c61ed3a9b2b5476",
+        "size": 768593792
+      }
+    ]
   }
 }

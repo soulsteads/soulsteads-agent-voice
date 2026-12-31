@@ -79,25 +79,8 @@ pub struct Nano {
 }
 impl Nano {
     pub fn load(root: &Path, config: &crate::Config) -> Result<Self> {
-        let env = ort::init().build()?;
-        let load = |name: &str| -> Result<Session> {
-            let mut b = Session::builder(&env)?
-                .with_intra_threads(config.threads as usize)
-                .map_err(|e| anyhow::anyhow!("{e}"))?;
-            let ep: Option<ort::ep::ExecutionProviderDispatch> = match config.provider.as_str() {
-                #[cfg(feature = "cuda")]
-                "cuda" => Some(ort::ep::CUDA::default().build()),
-                #[cfg(feature = "coreml")]
-                "coreml" => Some(ort::ep::CoreML::default().build()),
-                "cpu" => None,
-                _ => anyhow::bail!("Build with the matching CUDA or CoreML feature"),
-            };
-            if let Some(ep) = ep {
-                b = b
-                    .with_execution_providers([ep.error_on_failure()])
-                    .map_err(|e| anyhow::anyhow!("{e}"))?;
-            }
-            Ok(b.commit_from_file(root.join(format!("cohere-{name}.int8.onnx")))?)
+        let load = |name: &str| {
+            crate::onnx::session(&root.join(format!("cohere-{name}.int8.onnx")), config)
         };
         let mut pieces = HashMap::new();
         for line in std::fs::read_to_string(root.join("tokens.txt"))?.lines() {

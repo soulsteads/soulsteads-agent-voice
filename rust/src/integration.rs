@@ -799,3 +799,93 @@ async fn registered_gguf_round_trip() -> Result<()> {
     );
     Ok(())
 }
+
+#[cfg(feature = "onnx")]
+#[tokio::test]
+async fn chatterbox_voice_discovery_and_validation() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let app = Arc::new(Service::new(Config {
+        model_dir: dir.path().into(),
+        chatterbox_voices: BTreeMap::from([
+            ("default".into(), dir.path().join("override.wav")),
+            ("narrator".into(), dir.path().join("private.wav")),
+        ]),
+        ..Default::default()
+    })?);
+    let ids = ["chatterbox", "chatterbox-turbo"];
+    for id in ids {
+        fs::create_dir(dir.path().join(&app.models[id].bundle.directory))?;
+    }
+    let base = listen(api(app.clone())).await?;
+    for (path, key) in [("/v1/models", "data"), ("/api/library", "models")] {
+        let list: Value = app
+            .http
+            .get(format!("{base}{path}"))
+            .send()
+            .await?
+            .error_for_status()?
+            .json()
+            .await?;
+        for id in ids {
+            let model = list[key]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|m| m["id"] == id)
+                .unwrap();
+            assert_eq!(model["voices"], json!(["default", "narrator"]));
+            assert_eq!(model["streaming_pcm"], true);
+            assert_eq!(model["audio_device"], "cpu");
+            assert!(!model.to_string().contains("private.wav"));
+        }
+    }
+    for id in ids {
+        for (voice, speed) in [("private.wav", 1.0), ("narrator", 1.5)] {
+            let response = app
+                .http
+                .post(format!("{base}/v1/audio/speech"))
+                .json(&json!({"model":id, "voice":voice, "speed":speed, "input":"Hello."}))
+                .send()
+                .await?;
+            assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+        }
+        assert!(app.models[id].model.lock().unwrap().is_none());
+    }
+    Ok(())
+}
+
+#[cfg(feature = "onnx")]
+#[tokio::test]
+#[ignore = "requires the Chatterbox Original and Turbo bundles"]
+async fn chatterbox_audio() -> Result<()> {
+    let mut config = Config::default();
+    if let Some(dir) = std::env::var_os("VOICE_TEST_MODEL_DIR") {
+        config.model_dir = dir.into();
+    }
+    let app = Arc::new(Service::new(config)?);
+    let base = listen(api(app.clone())).await?;
+    for model in ["chatterbox", "chatterbox-turbo"] {
+        let response = app.http.post(format!("{base}/v1/audio/speech"))
+            .timeout(std::time::Duration::from_secs(420))
+            .json(&json!({"input":"The sky is blue and the sun is shining today.", "model":model,"response_format":"wav"}))
+            .send().await?.error_for_status()?;
+        let bytes = response.bytes().await?;
+        let mut wav = hound::WavReader::new(bytes.as_ref())?;
+        assert_eq!(wav.spec().sample_rate, 24000);
+        assert_eq!(wav.spec().channels, 1);
+        assert!(wav.duration() > 24000);
+        assert!(
+            wav.samples::<i16>()
+                .any(|s| s.unwrap().unsigned_abs() > 512)
+        );
+        app.http
+            .post(format!("{base}/api/unload"))
+            .header("x-agent-voice", "library")
+            .json(&json!({"model":model}))
+            .send()
+            .await?
+            .error_for_status()?;
+        assert!(app.models[model].model.lock().unwrap().is_none());
+    }
+    Ok(())
+}

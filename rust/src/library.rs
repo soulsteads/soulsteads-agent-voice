@@ -149,15 +149,15 @@ async fn list(State(app): State<App>) -> Json<Value> {
             .filter(|(_, v)| *v == id)
             .map(|(k, _)| k)
             .collect();
-        let streaming = local_tts::voices(&b.family);
-        let voices: Vec<_> = if b.family == "pocket-tts-int8" {
-            native::pocket_voices(&app.config, b).into_keys().collect()
+        let streaming = local_tts::voices(&b.family, &app.config);
+        let voices = if b.family == "pocket-tts-int8" {
+            json!(
+                native::pocket_voices(&app.config, b)
+                    .into_keys()
+                    .collect::<Vec<_>>()
+            )
         } else {
-            streaming
-                .unwrap_or_default()
-                .iter()
-                .map(|s| s.to_string())
-                .collect()
+            json!(streaming.as_deref().unwrap_or_default())
         };
         let loaded = m.model.try_lock().map(|v| v.is_some()).unwrap_or(true);
         let runtime = match b.family.as_str() {
@@ -165,6 +165,7 @@ async fn list(State(app): State<App>) -> Json<Value> {
             "rust-nemotron" => "Rust · FastConformer RNN-T",
             "rust-qwen3-asr" => "Rust · Qwen ASR",
             "rust-vibevoice" | "rust-piper" | "rust-whisper" | "rust-wav2vec2" => "Rust · Candle",
+            "chatterbox" | "chatterbox-turbo" => "Rust · ONNX Runtime",
             _ => "Sherpa ONNX",
         };
         models.push(json!({

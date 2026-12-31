@@ -6,6 +6,8 @@ mod accelerator;
 mod agents;
 mod audio;
 #[cfg(feature = "onnx")]
+mod chatterbox;
+#[cfg(feature = "onnx")]
 mod cohere;
 mod docs;
 mod gguf;
@@ -127,6 +129,8 @@ struct Config {
     servers: BTreeMap<String, remote::Server>,
     vad: vad::Settings,
     pocket_voices: BTreeMap<String, PathBuf>,
+    #[cfg(feature = "onnx")]
+    chatterbox_voices: BTreeMap<String, PathBuf>,
 }
 impl Default for Config {
     fn default() -> Self {
@@ -144,6 +148,8 @@ impl Default for Config {
             servers: Default::default(),
             vad: Default::default(),
             pocket_voices: BTreeMap::new(),
+            #[cfg(feature = "onnx")]
+            chatterbox_voices: BTreeMap::new(),
         }
     }
 }
@@ -433,7 +439,7 @@ async fn models(State(app): State<App>) -> Json<Value> {
         if entry.bundle.family == "pocket-tts-int8" {
             let voices = native::pocket_voices(&app.config, &entry.bundle);
             item["voices"] = json!(voices.keys().collect::<Vec<_>>());
-        } else if let Some(voices) = local_tts::voices(&entry.bundle.family) {
+        } else if let Some(voices) = local_tts::voices(&entry.bundle.family, &app.config) {
             item["voices"] = json!(voices);
             item["streaming_pcm"] = json!(true);
         }

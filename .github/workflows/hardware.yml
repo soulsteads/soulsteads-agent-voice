@@ -36,6 +36,8 @@ jobs:
           sudo apt-get install -y glslc libvulkan-dev mesa-vulkan-drivers
       - name: Test the portable build
         run: cargo +stable test --locked
+      - name: Test ONNX presets and voice selection without downloading weights
+        run: cargo +stable test --locked --features onnx --bin soulsteads-voice
       - name: Test native backends
         run: cargo +stable test --locked --features "${{ matrix.features }}"
       - name: Display compiled devices

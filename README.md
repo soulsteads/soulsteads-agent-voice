@@ -33,7 +33,7 @@ target/online/release/soulsteads-voice serve
 
 The `https` feature enables in-app downloads and HTTPS calls to configured providers. Rustls uses the native-code ring provider and operating system trust store. The default build can call HTTP endpoints on a trusted local network. It rejects HTTPS configuration and disables web downloads. The installation commands below assume the online binary is on PATH unless the weights are already installed.
 
-**Upgrading from the previous service** — use `cargo build --locked --release --features https,onnx` to keep the full 48-preset Sherpa catalog, existing IDs and cache directories. This build also lists the pure Rust presets with a `rust-` prefix. In an ONNX build, select `rust-piper` and `rust-whisper-tiny.en` to use the corresponding Candle files. When switching builds, activate the desired pair again. The listener defaults to port 8765. Use `--listen 127.0.0.1:8766` to keep the older Rust port.
+**Upgrading from the previous service** — use `cargo build --locked --release --features https,onnx` to keep the full 50-preset ONNX catalog, existing IDs and cache directories. This build also lists the pure Rust presets with a `rust-` prefix. In an ONNX build, select `rust-piper` and `rust-whisper-tiny.en` to use the corresponding Candle files. When switching builds, activate the desired pair again. The listener defaults to port 8765. Use `--listen 127.0.0.1:8766` to keep the older Rust port.
 
 Open **[http://127.0.0.1:8765](http://127.0.0.1:8765)** on the server machine. The library and management API accept only loopback clients and local hostnames. The executable embeds the UI and platform styles. No Node service or CDN is required.
 
@@ -41,7 +41,7 @@ Open **[http://127.0.0.1:8765](http://127.0.0.1:8765)** on the server machine. T
 2. Choose **Use model** or switch the active pair at the top. Selecting a model name shows its API ID, runtime support and file checksums. **Unload from memory** releases an idle model in the running process. Files stay installed and reload on the next request.
 3. In **Playground**, generate and play speech or upload an audio file for transcription. Choose an optional [agent](#talk-to-soulsteads-harness) to hear a spoken reply.
 
-The default catalog includes ten Whisper checkpoints, English Wav2Vec2 Base 960h, NVIDIA Nemotron 3.5 ASR Streaming 0.6B, Piper, Phonon, Pocket TTS and, on Unix, Qwen3-ASR 0.6B. The optional ONNX build adds 26 ASR and 22 TTS presets. Additional configured adapters appear alongside them. Review server destinations before selecting one, since it will receive your audio or text. The library does not test adapter readiness or install external GPU runtimes.
+The default catalog includes ten Whisper checkpoints, English Wav2Vec2 Base 960h, NVIDIA Nemotron 3.5 ASR Streaming 0.6B, Piper, Phonon, Pocket TTS and, on Unix, Qwen3-ASR 0.6B. The optional ONNX build adds 26 ASR and 24 TTS presets. Additional configured adapters appear alongside them. Review server destinations before selecting one, since it will receive your audio or text. The library does not test adapter readiness or install external GPU runtimes.
 
 ### How switching works
 
@@ -203,9 +203,9 @@ For live transcription without an agent, open `ws://127.0.0.1:8765/v1/audio/tran
 
 Streaming refers to incremental output. A CPU may take longer than the audio duration to compute it. Measure on the deployment hardware. The voice-agent and LiveKit paths still recognize completed VAD turns.
 
-### Optional Sherpa catalog
+### Optional ONNX catalog
 
-The following [presets](assets/models.json) require `--features onnx`. This feature links Sherpa ONNX and ONNX Runtime and requires a C/C++ toolchain. For offline builds, prefetch the crate dependencies and set `SHERPA_ONNX_ARCHIVE_DIR` to the directory containing the matching 1.13.8 release archive. For offline installation supply the original `<directory>.tar.bz2` files to `install --from`.
+The following [presets](assets/models.json) require `--features onnx`. This feature links Sherpa ONNX and ONNX Runtime and requires a C/C++ toolchain. For offline builds, prefetch the crate dependencies and set `SHERPA_ONNX_ARCHIVE_DIR` to the directory containing the matching 1.13.8 release archive. For archive-based offline installations supply the original `<directory>.tar.bz2` files to `install --from`.
 
 | Model ID | Implementation and selection |
 | --- | --- |
@@ -227,6 +227,8 @@ The following [presets](assets/models.json) require `--features onnx`. This feat
 | `piper-en-gb`, `piper-it`, `piper-pt`, `piper-nl` | British English Alan, Italian Paola, Brazilian Portuguese Faber and Dutch Ronnie |
 | `piper-ar`, `piper-hi`, `piper-uk`, `piper-vi` | Arabic Kareem, Hindi Rohan, Ukrainian Lada and Vietnamese Vais1000 |
 | `melo-en`, `melo-zh-en` | MeloTTS English and Chinese with English |
+| [`chatterbox`](https://huggingface.co/onnx-community/chatterbox-ONNX) | Resemble AI Chatterbox Original, English, 1.55 GB. [Voice setup](#chatterbox-speech) |
+| [`chatterbox-turbo`](https://huggingface.co/ResembleAI/chatterbox-turbo-ONNX) | Resemble AI Chatterbox Turbo, English with expressive tags, 2.26 GB. [Voice setup](#chatterbox-speech) |
 | `pocket-tts-int8` | Kyutai Pocket TTS, English. Use `bria` (default), `loona` or a named speaker, speed 1. |
 | `kokoro-multi` | Kokoro 1.1 INT8 with Chinese and US English lexicons |
 | `kitten-mini` | Kitten Mini 0.8, English |
@@ -242,6 +244,38 @@ narrator = "/path/to/authorized.wav"
 ```
 
 The installer uses [Sherpa's ASR](https://github.com/k2-fsa/sherpa-onnx/releases/tag/asr-models) and [TTS](https://github.com/k2-fsa/sherpa-onnx/releases/tag/tts-models) releases. The pinned runtime includes phonemization for the local English voices. After installation the built-in presets run offline. Optional libraries may download weights on first use. Clients cannot supply a model path, network address or command to load.
+
+### Chatterbox speech
+
+Install either English preset from **Models** or use the CLI to install both. Voice runs the tokenizer, speech token generation and playback in Rust. The four neural networks use ONNX Runtime, with Q4 weights for the language model. No Python service is required.
+
+```sh
+cargo build --locked --release --features https,onnx
+target/release/soulsteads-voice install chatterbox chatterbox-turbo
+target/release/soulsteads-voice serve
+```
+
+```sh
+curl -fsS http://127.0.0.1:8765/v1/audio/speech \
+  -H 'Content-Type: application/json' \
+  -d '{"model":"chatterbox-turbo","input":"Oh, that was funny! [chuckle] How are you today?","voice":"default","response_format":"wav"}' \
+  -o reply.wav
+```
+
+Choose `chatterbox` for Original or `chatterbox-turbo` for Turbo. Only Turbo supports expressive tags such as `[laugh]` and `[chuckle]`. Both accept speed 1 and produce 24 kHz mono speech. With `response_format: "pcm"`, playback receives each completed text segment as it becomes available. A short prompt returns one segment. Interruptions can stop generation between speech tokens. This integration omits the separate PerTh watermarking step.
+
+The first request loads all four graphs. Allow a longer client timeout for cold starts, especially with Original on CPU. Voice keeps the model and the most recent reference conditioning in memory until you unload the model or stop the service.
+
+Both bundles include the same `default_voice.wav` from the Original export. To use your own voice, add named references to the server TOML and restart. Use only recordings you have permission to use. Supply at least one second of clear speech as a mono 24 kHz PCM16 or float32 WAV. Voice reads up to ten seconds. Set `default` here to override the bundled recording.
+
+```toml
+[chatterbox_voices]
+narrator = "/path/to/authorized.wav"
+```
+
+Send `"voice":"narrator"` to select the recording. The library and `GET /v1/models` expose voice names. Clients cannot pass recording paths. For offline installation, place the files listed in [the catalog](assets/models.json) directly under `chatterbox-onnx-q4/` and `chatterbox-turbo-onnx-q4/` in your mirror. Keep each `.onnx_data` beside its graph. Run `install --from MIRROR chatterbox chatterbox-turbo` to verify and install both bundles.
+
+With both models installed, run `cargo test --locked --features onnx chatterbox_audio -- --ignored` to exercise synthesis and model unloading. Set `VOICE_TEST_MODEL_DIR` if you use a custom cache directory.
 
 ### Local audio GGUF files
 
@@ -319,7 +353,7 @@ Add `https` to the feature list for in-app downloads. Vulkan uses the first pref
 
 Choose a configuration file with `soulsteads-voice --config FILE serve`. Copy only the sections you need to `voice.toml`. Relative paths resolve from the working directory. The service lists configured adapters before loading their weights. Listing a model does not verify hardware availability.
 
-For Sherpa GPU inference, build with `--features cuda` or `--features coreml` and set top-level `provider = "cuda"` or `provider = "coreml"`. Set `SHERPA_ONNX_LIB_DIR` at build time to a compatible Sherpa ONNX shared library directory with a matching GPU-enabled ONNX Runtime. Provider and operator availability depend on the platform. Verify device use on the target machine.
+For ONNX GPU inference with Sherpa, Chatterbox or Cohere, build with `--features cuda` or `--features coreml` and set top-level `provider = "cuda"` or `provider = "coreml"`. Set `SHERPA_ONNX_LIB_DIR` at build time to a compatible Sherpa ONNX shared library directory with a matching GPU-enabled ONNX Runtime. Provider and operator availability depend on the platform. Verify device use on the target machine.
 
 ### Migrating optional model configurations
 
@@ -333,7 +367,7 @@ The embedded interpreter and `python-sdks` feature have been removed. Legacy sec
 | Other `[mlx]` models | [Explicit local server mappings](examples/apple.toml) cover Fish Drama 3, Breeze 2, Ming, Fish S2 Pro, Phonon and other specialist voices. These require a separately running compatible server. Configure its own model-specific generation options there. |
 | CUDA services | [NVIDIA example](examples/nvidia.toml) shows local Whisper Turbo and separately served Qwen3-TTS and Nemotron 3.5 Transcribe 30B. The latter uses WAV input at `/v1/chat/completions`. |
 
-`cuda` and `coreml` apply to Sherpa presets. Shared ONNX builds require the accompanying shared libraries on the loader path or beside the executable. LiveKit uses the native WebRTC SDK. These integrations are outside the pure Rust build.
+`cuda` and `coreml` apply to ONNX presets. Shared ONNX builds require the accompanying shared libraries on the loader path or beside the executable. LiveKit uses the native WebRTC SDK. These integrations are outside the pure Rust build.
 
 ## Connect Soulsteads Model Router
 

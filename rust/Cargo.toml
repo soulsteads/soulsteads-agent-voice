@@ -9,7 +9,7 @@ rust-version = "1.95"
 [features]
 default = []
 https = ["reqwest/rustls-tls-native-roots"]
-onnx = ["dep:sherpa-onnx", "dep:ort", "dep:ort-sys"]
+onnx = ["dep:sherpa-onnx", "dep:ort", "dep:ort-sys", "dep:tokenizers"]
 shared = ["onnx", "sherpa-onnx/shared"]
 candle-tts = ["dep:any-tts", "voice-metal?/tts"]
 neutts = ["dep:neutts-mini-1"]
@@ -59,6 +59,7 @@ sherpa-onnx = { optional = true, version = "=1.13.8", default-features = false }
 symphonia = { version = "0.5.5", features = ["all"] }
 tar = "0.4"
 tempfile = "3"
+tokenizers = { version = "0.23", optional = true, default-features = false }
 tokio = { version = "1", features = ["full"] }
 toml = "0.9"
 uuid = { version = "1", features = ["v4"] }

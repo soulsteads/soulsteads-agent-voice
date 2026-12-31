@@ -93,7 +93,7 @@ pub fn start(
     let Some(voices) = app
         .models
         .get(name)
-        .and_then(|entry| local_tts::voices(&entry.bundle.family))
+        .and_then(|entry| local_tts::voices(&entry.bundle.family, &app.config))
     else {
         return Ok(None);
     };
@@ -123,9 +123,25 @@ pub fn start(
         voice.to_owned(),
     );
     Ok(Some(Chunks::run(move |cancelled, emit| {
+        #[cfg(feature = "onnx")]
+        let reference = {
+            let bundle = &app.require(&name, "tts")?.bundle;
+            if crate::chatterbox::supports(&bundle.family) {
+                Some(crate::chatterbox::reference(&app.config, bundle, &voice)?)
+            } else {
+                None
+            }
+        };
         app.infer(&name, "tts", "", |model| {
             ensure!(!cancelled(), "Speech cancelled");
             match model {
+                #[cfg(feature = "onnx")]
+                native::Model::Onnx(onnx::Model::Chatterbox(engine)) => {
+                    let samples = reference
+                        .as_deref()
+                        .ok_or_else(|| anyhow::anyhow!("Missing reference audio"))?;
+                    engine.synthesize(&text, samples, cancelled, emit)
+                }
                 #[cfg(feature = "candle-tts")]
                 native::Model::VibeVoice(m) => {
                     let request = any_tts::SynthesisRequest::new(&text).with_voice(&voice);
