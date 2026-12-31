@@ -60,6 +60,7 @@ pub fn routes() -> Router<App> {
         .route("/", get(index))
         .route("/assets/{name}", get(asset))
         .route("/api/library", get(list))
+        .route("/api/vad/preview", post(preview_vad))
         .route("/api/download", post(download))
         .route("/api/activate", post(select_model))
         .route("/api/unload", post(unload))
@@ -155,6 +156,7 @@ async fn list(State(app): State<App>) -> Json<Value> {
         };
         let loaded = m.model.try_lock().map(|v| v.is_some()).unwrap_or(true);
         let runtime = match b.family.as_str() {
+            "rust-nemotron" => "Rust · FastConformer RNN-T",
             "rust-qwen3-asr" => "Rust · Qwen ASR",
             "rust-piper" | "rust-whisper" => "Rust · Candle",
             _ => "Sherpa ONNX",
@@ -188,7 +190,7 @@ async fn list(State(app): State<App>) -> Json<Value> {
         .find(|p| p.exists())
         .unwrap_or(std::path::Path::new("."));
     Json(
-        json!({"models":models,"defaults":defaults(&app),"agents":agents,"jobs":*app.library.jobs.lock().unwrap(),
+        json!({"models":models,"vad":app.config.vad,"defaults":defaults(&app),"agents":agents,"jobs":*app.library.jobs.lock().unwrap(),
         "disk":{"total":fs2::total_space(root).unwrap_or(1),"free":fs2::available_space(root).unwrap_or(0)}}),
     )
 }
@@ -241,10 +243,14 @@ async fn unload(State(app): State<App>, Json(s): Json<Selection>) -> Result<Json
         .get(&s.model)
         .filter(|m| app.installed(m))
         .ok_or_else(|| Error(StatusCode::NOT_FOUND, "Unknown local model".into()))?;
-    m.model
-        .try_lock()
-        .map_err(|_| Error(StatusCode::CONFLICT, "Model is in use".into()))?
-        .take();
+    let busy = || Error(StatusCode::CONFLICT, "Model is in use".into());
+    let mut guard = m.model.try_lock().map_err(|_| busy())?;
+    if let Some((_, native::Model::Nemotron(engine))) = guard.as_ref()
+        && Arc::strong_count(engine) > 1
+    {
+        return Err(busy());
+    }
+    guard.take();
     Ok(Json(json!({"loaded":false})))
 }
 
@@ -417,6 +423,17 @@ fn verify(
     );
 
     Ok(())
+}
+
+/// Evaluate normal onset and barge-in independently, on the same recording.
+async fn preview_vad(State(app): State<App>, form: Multipart) -> Result<Json<Value>, Error> {
+    let (file, fields) = remote::upload(form).await?;
+    let settings = remote::vad_settings(app.config.vad, &fields)?.unwrap_or(app.config.vad);
+    let pcm = remote::decode(file, None).await?;
+    let report = spawn_blocking(move || vad::preview(&pcm, settings))
+        .await
+        .map_err(internal)?;
+    Ok(Json(report))
 }
 
 #[cfg(test)]

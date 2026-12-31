@@ -20,9 +20,13 @@ a{color:#2356b4}h2{margin:2rem 0 0;font-size:1.2rem}code,pre{background:#e9eff6;
 <h2>POST /v1/audio/transcriptions</h2>
 <p>Upload a multipart <code>file</code> of up to 25 MiB and ten minutes. Optional fields include <code>model</code>, <code>language</code>, <code>vad_filter</code> and <code>response_format</code> (json or text).</p>
 <pre>{"text":"Good morning."}</pre>
+<p>For either audio upload route, set <code>vad_filter=true</code> or pass a <code>vad</code> JSON form field such as <code>{"onset_ms":80,"silence_ms":400}</code>. Test detection and export TOML in the <a href="/#playground">Playground</a>.</p>
+<h2>WebSocket /v1/audio/transcriptions/stream</h2>
+<p>Start with <code>{"model":"nemotron-3.5-asr-streaming-0.6b","language":"auto"}</code>. Use the installed ID from the library. After <code>ready</code>, send binary mono PCM16 little-endian at 16 kHz. Each <code>partial</code> replaces the previous text. Send <code>{"type":"commit"}</code> to receive the final <code>transcript</code> and close the stream.</p>
 <h2>POST /v1/voice/turns</h2>
 <p>Send multipart <code>file</code> and <code>agent</code>. Set <code>stt_model</code> and <code>tts_model</code> to override the active pair. The response defaults to WAV.</p>
 <h2>WebSocket /v1/voice/realtime</h2>
 <p>Send <code>{"agent":"echo"}</code> with your configured agent name. After <code>ready</code>, send continuous 16 kHz mono PCM16 little-endian frames. Play binary replies at 24 kHz and clear playback on <code>interrupted</code>. To stop a reply explicitly, send <code>{"type":"interrupt"}</code>.</p>
+<p>Include a <code>vad</code> object in session settings or update between turns with <code>{"type":"configure_vad","vad":{"interrupt_ms":180,"interrupt_min_rms":300}}</code>. Set <code>interrupt_ms</code> to zero for manual interruptions only. Send <code>{"type":"commit"}</code> to end confirmed speech without waiting for silence.</p>
 </main>
 </html>

@@ -5,15 +5,16 @@ pub async fn schema() -> Json<Value> {
     let file = json!({"type":"string","format":"binary"});
     let formats = json!({"type":"string","enum":["mp3","wav","pcm","flac","opus","aac"]});
     let speed = json!({"type":"number","minimum":0.25,"maximum":4.0,"default":1});
+    let vad = json!({"type":"string","description":"JSON object overriding the server VAD settings for this upload. Implies vad_filter=true.","example":"{\"onset_ms\":80,\"silence_ms\":400}"});
     let transcription = json!({"type":"object","required":["file"],"properties":{
         "file":file,"model":string,"language":string,"prompt":string,
         "temperature":{"type":"number","minimum":0,"maximum":1},
-        "vad_filter":{"type":"boolean","default":false},"response_format":{"type":"string","enum":["json","text"]}}});
+        "vad":vad,"vad_filter":{"type":"boolean","default":false},"response_format":{"type":"string","enum":["json","text"]}}});
     let speech = json!({"type":"object","required":["input"],"properties":{
         "input":{"type":"string","minLength":1,"maxLength":4096},"model":string,"voice":string,
         "instructions":string,"speed":speed,"response_format":formats,"stream_format":{"enum":["audio"]}}});
     let turn = json!({"type":"object","required":["file","agent"],"properties":{
-        "file":file,"agent":string,"stt_model":string,"tts_model":string,
+        "file":file,"agent":string,"vad":vad,"vad_filter":{"type":"boolean"},"stt_model":string,"tts_model":string,
         "language":string,"voice":string,"speed":speed,"response_format":formats}});
     let transcript = json!({"description":"Transcript","content":{
         "application/json":{"schema":{"type":"object","properties":{"text":string}}},
@@ -21,6 +22,7 @@ pub async fn schema() -> Json<Value> {
     let audio = json!({"description":"Encoded audio","content":{"audio/*":{"schema":file}}});
     let mut paths = json!({
         "/v1/models":{"get":{"summary":"List installed and configured models","responses":{"200":{"description":"Model list"}}}},
+        "/v1/audio/transcriptions/stream":{"get":{"summary":"Stream mono 16 kHz PCM16 to Nemotron, receive partial text and send commit to finish","responses":{"101":{"description":"Switching protocols"}}}},
         "/v1/voice/realtime":{"get":{"summary":"Upgrade to a PCM16 WebSocket session","responses":{"101":{"description":"Switching protocols"}}}}
     });
     for (route, summary, mime, body, response) in [

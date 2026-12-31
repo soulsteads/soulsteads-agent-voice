@@ -7,6 +7,7 @@ mod cohere;
 mod docs;
 mod library;
 mod native;
+mod nemotron;
 #[cfg(feature = "onnx")]
 mod onnx;
 mod realtime;
@@ -14,6 +15,7 @@ mod remote;
 #[cfg(feature = "livekit")]
 mod room;
 mod sdk;
+mod streaming;
 mod vad;
 
 use anyhow::{Result, ensure};
@@ -426,6 +428,7 @@ fn api(state: App) -> Router {
         .route("/audio/speech", post(remote::speech))
         .route("/v1/models", get(models))
         .route("/v1/audio/transcriptions", post(remote::transcribe))
+        .route("/v1/audio/transcriptions/stream", get(streaming::websocket))
         .route("/v1/audio/speech", post(remote::speech))
         .route("/v1/voice/turns", post(realtime::turn))
         .route("/v1/voice/realtime", get(realtime::websocket))

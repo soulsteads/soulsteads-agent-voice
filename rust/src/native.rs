@@ -47,6 +47,7 @@ pub struct Entry {
 }
 
 pub enum Model {
+    Nemotron(std::sync::Arc<crate::nemotron::Engine>),
     Whisper(Box<WhisperCandle>),
     #[cfg(unix)]
     Qwen(std::sync::Arc<qwen_asr::context::QwenModel>),
@@ -59,6 +60,9 @@ impl Entry {
     pub fn load(&self, name: &str, config: &Config, language: &str) -> Result<Model> {
         let root = config.model_dir.join(&self.bundle.directory);
         match self.bundle.family.as_str() {
+            "rust-nemotron" => Ok(Model::Nemotron(std::sync::Arc::new(
+                crate::nemotron::Engine::load(&root.join(&self.bundle.files[0].name))?,
+            ))),
             "rust-whisper" => Ok(Model::Whisper(load_whisper(&root, name)?)),
             #[cfg(unix)]
             "rust-qwen3-asr" => {
@@ -157,6 +161,7 @@ pub fn speech_settings(
 impl Model {
     pub fn transcribe(&mut self, pcm: &[i16], lang: &str) -> Result<String> {
         match self {
+            Model::Nemotron(model) => model.transcribe(pcm, lang),
             Model::Whisper(model) => transcribe(model, pcm, lang),
             #[cfg(unix)]
             Model::Qwen(model) => {
@@ -222,7 +227,7 @@ mod tests {
         let entries = catalog()?;
         assert_eq!(
             entries.len(),
-            5 + usize::from(cfg!(unix)) + if cfg!(feature = "onnx") { 48 } else { 0 }
+            6 + usize::from(cfg!(unix)) + if cfg!(feature = "onnx") { 48 } else { 0 }
         );
         #[cfg(unix)]
         {

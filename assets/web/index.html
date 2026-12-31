@@ -90,7 +90,23 @@
             <label id="agent-choice" hidden>Send transcript to
               <select name="agent"><option value="">No agent · transcribe only</option></select>
             </label>
-            <button class="ss-button" data-variant="primary">Transcribe</button>
+            <details id="vad-panel">
+              <summary>Voice activity detection</summary>
+              <p>Test a recording locally before sending it to a model or agent. Higher mode values reject more noise.</p>
+              <div id="vad-fields"></div>
+              <p>Set interruption time to 0 to disable automatic interruptions. Blank fields inherit the normal threshold or silence duration.</p>
+              <div class="vad-actions">
+                <button type="button" class="ss-button" id="vad-preview">Test detection</button>
+                <button type="button" class="ss-button" id="vad-reset">Reset</button>
+              </div>
+              <div id="vad-report" role="status"></div>
+              <label><input type="checkbox" id="vad-enable"> Filter this upload before transcription</label>
+              <details><summary>Server configuration</summary>
+                <p>Replace the [vad] section in your TOML to use these settings for live sessions.</p>
+                <pre id="vad-toml"></pre>
+              </details>
+            </details>
+            <button type="submit" class="ss-button" data-variant="primary">Transcribe</button>
             <output></output>
             <audio controls hidden></audio>
           </form>

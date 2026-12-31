@@ -3862,6 +3862,7 @@ dependencies = [
  "axum",
  "base64 0.22.1",
  "bzip2 0.6.1",
+ "candle-core 0.11.1",
  "clap",
  "earshot",
  "ffai-core",
@@ -3890,6 +3891,7 @@ dependencies = [
  "tar",
  "tempfile",
  "tokio",
+ "tokio-tungstenite",
  "toml 0.9.12+spec-1.1.0",
  "uuid",
 ]

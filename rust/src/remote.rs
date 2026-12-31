@@ -158,6 +158,26 @@ pub async fn decode(bytes: Vec<u8>, vad: Option<vad::Settings>) -> Result<Vec<i1
         .map_err(internal)?
 }
 
+pub fn vad_settings(
+    defaults: vad::Settings,
+    fields: &BTreeMap<String, String>,
+) -> Result<Option<vad::Settings>, Error> {
+    let patch = fields.get("vad");
+    match fields.get("vad_filter").map(String::as_str) {
+        Some("false" | "0") if patch.is_some() => Err(bad("Remove vad or enable vad_filter")),
+        Some("false" | "0") => Ok(None),
+        None if patch.is_none() => Ok(None),
+        None | Some("true" | "1") => match patch {
+            Some(p) => defaults
+                .overlay(&serde_json::from_str(p).map_err(|_| bad("Invalid vad JSON"))?)
+                .map(Some)
+                .map_err(|e| bad(&e.to_string())),
+            None => Ok(Some(defaults)),
+        },
+        _ => Err(bad("Invalid VAD flag")),
+    }
+}
+
 pub async fn transcribe(State(app): State<App>, form: Multipart) -> Result<Response, Error> {
     let (file, mut fields) = upload(form).await?;
     let format = fields.remove("response_format").unwrap_or("json".into());
@@ -170,11 +190,7 @@ pub async fn transcribe(State(app): State<App>, form: Multipart) -> Result<Respo
     {
         return Err(bad("Streaming transcription is unsupported"));
     }
-    let vad = match fields.get("vad_filter").map(String::as_str) {
-        Some("true" | "1") => Some(app.config.vad),
-        None | Some("false" | "0") => None,
-        _ => return Err(bad("Invalid VAD flag")),
-    };
+    let vad = vad_settings(app.config.vad, &fields)?;
     let temp = fields
         .remove("temperature")
         .map(|s| s.parse::<f32>())

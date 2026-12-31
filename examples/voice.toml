@@ -6,6 +6,13 @@ provider = "cpu"
 mode = 2
 onset_ms = 100
 silence_ms = 500
+pre_roll_ms = 200
+max_speech_ms = 60000
+# Optional overrides for noisy rooms. Measure your microphone in Playground.
+# min_rms = 80
+# tail_ms = 120
+# interrupt_ms = 180
+# interrupt_min_rms = 300
 
 # For an end-to-end smoke test from the repository root.
 [agents.echo]

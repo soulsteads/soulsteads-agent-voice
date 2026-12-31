@@ -334,3 +334,174 @@ async fn round_trip(recognizer: &str) -> Result<()> {
     );
     Ok(())
 }
+
+#[tokio::test]
+async fn vad_is_configurable_per_request_and_per_connection() -> Result<()> {
+    use futures_util::{SinkExt, StreamExt};
+    use tokio_tungstenite::{connect_async, tungstenite::Message};
+    let tmp = tempfile::tempdir()?;
+    let mut cfg: Config = toml::from_str(
+        r#"
+    [vad]
+    onset_ms=60
+    [agents.chat]
+    protocol="a2a"
+    url="http://localhost/agent"
+    "#,
+    )?;
+    cfg.model_dir = tmp.path().into();
+    let app = Arc::new(Service::new(cfg)?);
+    for id in ["whisper-tiny.en", "piper"] {
+        fs::create_dir(tmp.path().join(&app.models[id].bundle.directory))?;
+    }
+    let base = listen(api(app.clone())).await?;
+    let post = |settings: &'static str| {
+        app.http
+            .post(format!("{base}/v1/audio/transcriptions"))
+            .multipart(
+                clip()
+                    .text("model", "whisper-tiny.en")
+                    .text("vad", settings),
+            )
+            .send()
+    };
+    assert_eq!(post(r#"{"onset_ms":51}"#).await?.status(), 400);
+    let filtered: Value = post(r#"{"min_rms":500}"#)
+        .await?
+        .error_for_status()?
+        .json()
+        .await?;
+    assert_eq!(filtered["text"], "");
+    let report: Value = app
+        .http
+        .post(format!("{base}/api/vad/preview"))
+        .header("x-agent-voice", "library")
+        .multipart(clip().text("vad", r#"{"min_rms":500,"interrupt_ms":0}"#))
+        .send()
+        .await?
+        .error_for_status()?
+        .json()
+        .await?;
+    assert_eq!(report["turns"], 0);
+    assert_eq!(report["vad"]["onset_ms"], 60);
+    assert!(report["interruption_ms"].is_null());
+    let url = format!("{}/v1/voice/realtime", base.replace("http:", "ws:"));
+    let (mut ws, _) = connect_async(&url).await?;
+    let send = |v: Value| Message::Text(v.to_string().into());
+    ws.send(send(json!({"agent":"chat","vad":{"interrupt_ms":200}})))
+        .await?;
+    let ready: Value = serde_json::from_str(ws.next().await.unwrap()?.to_text()?)?;
+    assert_eq!(ready["vad"]["onset_ms"], 60);
+    assert_eq!(ready["vad"]["interrupt_ms"], 200);
+    for (ms, expected) in [(21, "error"), (120, "vad_configured")] {
+        ws.send(send(json!({"type":"configure_vad","vad":{"onset_ms":ms}})))
+            .await?;
+        let event: Value = serde_json::from_str(ws.next().await.unwrap()?.to_text()?)?;
+        assert_eq!(event["type"], expected);
+        if ms == 120 {
+            assert_eq!(event["vad"]["interrupt_ms"], 200);
+        }
+    }
+    assert_eq!(serde_json::to_value(app.config.vad)?["onset_ms"], 60);
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore = "requires the Nemotron streaming and Piper Rust presets"]
+async fn nemotron_stream_matches_upload_with_fragmented_pcm() -> Result<()> {
+    use futures_util::{SinkExt, StreamExt};
+    use tokio_tungstenite::{connect_async, tungstenite::Message};
+    let mut config = Config::default();
+    if let Some(dir) = std::env::var_os("VOICE_TEST_MODEL_DIR") {
+        config.model_dir = dir.into();
+    }
+    let app = Arc::new(Service::new(config)?);
+    let base = listen(api(app.clone())).await?;
+    let prefix = if cfg!(feature = "onnx") { "rust-" } else { "" };
+    let model = format!("{prefix}nemotron-3.5-asr-streaming-0.6b");
+    let wav=app.http.post(format!("{base}/v1/audio/speech"))
+        .json(&json!({"model":format!("{prefix}piper"),"input":"The sky is blue and the sun is shining today.","response_format":"wav"}))
+        .send().await?.error_for_status()?.bytes().await?;
+    // Force the 56-frame attention cache to roll over before speech arrives.
+    let mut pcm = vec![0; 5 * 16000];
+    pcm.extend(audio::decode(wav.to_vec(), None)?);
+    let form = Form::new()
+        .part(
+            "file",
+            Part::bytes(audio::wav(&pcm, 16000)?).file_name("voice.wav"),
+        )
+        .text("model", model.clone())
+        .text("language", "en");
+    let upload: Value = app
+        .http
+        .post(format!("{base}/v1/audio/transcriptions"))
+        .multipart(form)
+        .send()
+        .await?
+        .error_for_status()?
+        .json()
+        .await?;
+    assert!(
+        upload["text"]
+            .as_str()
+            .unwrap()
+            .to_lowercase()
+            .contains("sun is shining"),
+        "{upload}"
+    );
+    let (mut ws, _) = connect_async(format!(
+        "{}/v1/audio/transcriptions/stream",
+        base.replace("http:", "ws:")
+    ))
+    .await?;
+    ws.send(Message::Text(
+        json!({"model":model,"language":"en"}).to_string().into(),
+    ))
+    .await?;
+    let ready: Value = serde_json::from_str(ws.next().await.unwrap()?.to_text()?)?;
+    assert_eq!(ready["type"], "ready");
+    assert_eq!(
+        app.http
+            .post(format!("{base}/api/unload"))
+            .header("x-agent-voice", "library")
+            .json(&json!({"model":model}))
+            .send()
+            .await?
+            .status(),
+        409
+    );
+    for part in pcm.chunks(317) {
+        let bytes = part
+            .iter()
+            .flat_map(|v| v.to_le_bytes())
+            .collect::<Vec<_>>();
+        ws.send(Message::Binary(bytes.into())).await?;
+    }
+    let mut partial = String::new();
+    let mut committed = false;
+    loop {
+        let event = tokio::time::timeout(std::time::Duration::from_secs(90), ws.next())
+            .await?
+            .unwrap()?;
+        let v: Value = serde_json::from_str(event.to_text()?)?;
+        let text = v["text"].as_str().unwrap_or("");
+        assert!(text.starts_with(&partial), "{v}");
+        match v["type"].as_str() {
+            Some("partial") => {
+                partial = text.to_string();
+                if !committed {
+                    ws.send(Message::Text(r#"{"type":"commit"}"#.into()))
+                        .await?;
+                    committed = true;
+                }
+            }
+            Some("transcript") => {
+                assert!(committed);
+                assert_eq!(upload["text"], text);
+                break;
+            }
+            _ => anyhow::bail!("Unexpected event {v}"),
+        }
+    }
+    Ok(())
+}

@@ -231,6 +231,57 @@ $("#endpoints").onclick = async e => {
   }
 };
 
+const vadFields = [
+  ["mode","Mode (0–3)",0,3,1],
+  ["min_rms","Minimum RMS",0,32767,1],
+  ["onset_ms","Speech onset (ms)",20,500,20],
+  ["silence_ms","End silence (ms)",100,3000,20],
+  ["pre_roll_ms","Pre-roll (ms)",0,1000,20],
+  ["tail_ms","Keep silence (ms)",0,3000,20,"End silence"],
+  ["interrupt_ms","Interruption (ms)",0,1000,20,"Speech onset"],
+  ["interrupt_min_rms","Interruption RMS",0,32767,1,"Minimum RMS"],
+  ["max_speech_ms","Turn limit (ms)",1000,60000,20],
+];
+function vadValues() {
+  return Object.fromEntries([...document.querySelectorAll("[data-vad]")].map(input =>
+    [input.dataset.vad, input.value === "" ? null : input.valueAsNumber]));
+}
+function showVadConfig() {
+  $("#vad-report").textContent = "";
+  $("#vad-toml").textContent = ["[vad]", ...Object.entries(vadValues())
+    .filter(([,value])=>value !== null).map(([key,value])=>key+" = "+value)].join("\n");
+}
+function resetVad(settings) {
+  $("#vad-fields").innerHTML = vadFields.map(([key,title,min,max,step,placeholder]) =>
+    `<label>${title}<input type="number" data-vad="${key}" min="${min}" max="${max}" step="${step}"
+      value="${settings[key] ?? ""}" ${placeholder ? `placeholder="${placeholder}"` : "required"}></label>`).join("");
+  showVadConfig();
+}
+$("#vad-fields").oninput = showVadConfig;
+$("#vad-reset").onclick = () => resetVad(data.vad);
+$("#recognize").elements.file.onchange = showVadConfig;
+$("#vad-preview").onclick = async () => {
+  const form = $("#recognize");
+  if (!form.reportValidity()) return;
+  const body = new FormData();
+  body.set("file",form.elements.file.files[0]);
+  body.set("vad",JSON.stringify(vadValues()));
+  const report = $("#vad-report");
+  report.textContent = "Checking recording…";
+  $("#vad-preview").disabled = true;
+  try {
+    const r = await (await request("/api/vad/preview",{method:"POST",headers:{"X-Agent-Voice":"library"},body})).json();
+    const time = ms => ms === null ? "none" : ms+" ms";
+    report.textContent = [
+      r.turns+" speech segment"+(r.turns===1?"":"s"),
+      "First onset "+time(r.speech_started_ms),
+      "First interruption "+(r.vad.interrupt_ms===0?"disabled":time(r.interruption_ms)),
+      "Kept "+time(r.retained_ms)+" of "+time(r.duration_ms)
+    ].join(" · ");
+  } catch (e) { report.textContent = e.message; }
+  finally { $("#vad-preview").disabled = false; }
+};
+
 async function refresh() {
   const current = ++sequence;
   clearTimeout(timer);
@@ -239,6 +290,7 @@ async function refresh() {
     if (current !== sequence) return;
     $("#connection").textContent = "Local server";
     $("#connection").className = "online";
+    if (!data) resetVad(next.vad);
     const changed = !data || JSON.stringify(next.defaults)!==JSON.stringify(data.defaults)
       || next.models.some(m => m.installed !== model(m.id)?.installed);
     if (data) {
@@ -318,7 +370,7 @@ document.addEventListener("click", e => {
 for (const [id,key] of [["recognize","stt"],["synthesize","tts"]]) {
   const form = $("#"+id);
   const result = form.querySelector("output");
-  const submit = form.querySelector("button");
+  const submit = form.querySelector("button:not([type=button])");
   const player = form.querySelector("audio");
   if (key === "stt") {
     form.elements.agent.onchange = () => {
@@ -341,6 +393,7 @@ for (const [id,key] of [["recognize","stt"],["synthesize","tts"]]) {
     body.set("model",selected);
     try {
       if (key === "stt") {
+        if ($("#vad-enable").checked) body.set("vad",JSON.stringify(vadValues()));
         if (!body.get("language").trim()) body.delete("language");
         if (body.get("agent")) {
           if (!data.defaults.tts) throw new Error("Choose a speech model for the reply.");

@@ -1,6 +1,6 @@
 # Soulsteads Voice
 
-`soulsteads-voice` runs local speech recognition, speech synthesis, voice detection and interruptible ACP or A2A conversations in Rust. The default CPU build uses Candle for Whisper and Piper, plus Qwen3-ASR on Unix. It decodes, mixes, resamples and encodes audio in process. The model library and OpenAI-compatible HTTP and WebSocket routes share one listener.
+`soulsteads-voice` runs local speech recognition, speech synthesis, voice detection and interruptible ACP or A2A conversations in Rust. The default CPU build uses Candle for Whisper, Piper and Nemotron 3.5 ASR Streaming 0.6B, plus Qwen3-ASR on Unix. It decodes, mixes, resamples and encodes audio in process. The model library and OpenAI-compatible HTTP and WebSocket routes share one listener.
 
 **Keep this unauthenticated service on a trusted machine.** Anyone with API access can invoke configured agents. Use authentication, origin controls, TLS and request limits before exposing inference. Keep the library and `/api/` management routes private.
 
@@ -41,7 +41,7 @@ Open **[http://127.0.0.1:8765](http://127.0.0.1:8765)** on the server machine. T
 2. Choose **Use model** or switch the active pair at the top. Selecting a model name shows its API ID, runtime support and file checksums. **Unload from memory** releases an idle model in the running process. Files stay installed and reload on the next request.
 3. In **Playground**, generate and play speech or upload an audio file for transcription. Choose an optional [agent](#talk-to-soulsteads-harness) to hear a spoken reply.
 
-The default catalog includes four Whisper checkpoints, an English Piper voice and, on Unix, Qwen3-ASR 0.6B. The optional ONNX build adds 26 ASR and 22 TTS presets. Additional configured adapters appear alongside them. Review server destinations before selecting one, since it will receive your audio or text. The library does not test adapter readiness or install external GPU runtimes.
+The default catalog includes four Whisper checkpoints, NVIDIA Nemotron 3.5 ASR Streaming 0.6B, an English Piper voice and, on Unix, Qwen3-ASR 0.6B. The optional ONNX build adds 26 ASR and 22 TTS presets. Additional configured adapters appear alongside them. Review server destinations before selecting one, since it will receive your audio or text. The library does not test adapter readiness or install external GPU runtimes.
 
 ### How switching works
 
@@ -74,7 +74,7 @@ curl -f http://127.0.0.1:8765/v1/audio/transcriptions \
 
 The OpenAI SDK can use `base_url="http://127.0.0.1:8765/v1"` and a placeholder API key. See [the Rust comparison client](rust/examples/compare.rs) for working calls. The service provides offline documentation at `/docs` and an OpenAPI schema at `/openapi.json`.
 
-* **STT** accepts multipart `file`, `model`, optional `language`, `prompt` and `response_format` (`json` or `text`). JSON returns `{"text":"..."}`. Set `vad_filter=true` to skip silence. Upload at most 25 MiB and ten minutes of decodable audio. Built-in recognizers process clips in 25-second windows, which can split words. Only compatible upstream servers accept prompts.
+* **STT** accepts multipart `file`, `model`, optional `language`, `prompt` and `response_format` (`json` or `text`). JSON returns `{"text":"..."}`. Set `vad_filter=true` to skip silence. Upload at most 25 MiB and ten minutes of decodable audio. Most built-in recognizers process clips in 25-second windows, which can split words. Only compatible upstream servers accept prompts.
 * **TTS** accepts JSON with `model`, `input` (1–4096 characters), optional `voice`, `speed` (0.25–4, default 1) and `response_format`. It returns binary MP3 by default. Other formats are WAV, FLAC, Opus in Ogg, AAC and raw 24 kHz mono signed little-endian PCM16. Use lowercase format names. Built-in voices use a numeric string or `default`. Individual models can restrict speed and voice selection.
 
 ## OpenAI-compatible audio URLs
@@ -120,6 +120,32 @@ Use `token_env` for a bearer token environment variable and `voice` for a defaul
 The [Rust catalog](assets/rust-models.json) runs on CPU. Whisper and Piper use FFai Mercury and Candle. `whisper-tiny.en` is English-only. `whisper-tiny`, `whisper-base` and `whisper-large-v3-turbo` are multilingual. These use the original OpenAI Safetensors checkpoints. `piper` reads Lessac's VITS weights directly from the ONNX file with a Rust reader and uses CMUdict for pronunciation. The ONNX file is a weight container. No native runtime is loaded for this implementation. Models are lazy-loaded and remain resident until unloaded. Check each model's license before deployment or redistribution.
 
 On Unix, `qwen3-asr` uses the Qwen3-ASR 0.6B BF16 checkpoint (1.88 GB) with Rust CPU kernels and memory-mapped weights. BLAS and vDSP are disabled. The scalar fallback on x86 can be much slower than real time. First use can create a roughly 573 MiB decoder cache alongside the checkpoint. Set `QWEN_ASR_SIDECAR=0` to disable that cache. Use `rust-qwen3-asr` for this implementation when the ONNX feature is enabled. Omit the language to detect it automatically or pass a supported code such as `en`, `zh` or `yue`. Language selection and decoding state are per request. The `threads` setting applies to Qwen and Sherpa. Use `RAYON_NUM_THREADS` to limit Candle CPU parallelism.
+
+### NVIDIA Nemotron 3.5 ASR Streaming 0.6B
+
+The default Rust build accepts `nemotron-3.5-asr-streaming-0.6b`. An ONNX-enabled build uses `rust-nemotron-3.5-asr-streaming-0.6b` for the same Rust engine. This is a local recognizer distinct from the separately hosted Transcribe 30B model. Use the [NVIDIA model card](https://huggingface.co/nvidia/nemotron-3.5-asr-streaming-0.6b) to review its license and the quality tiers for 40 locales. The installer verifies NVIDIA’s 742 MB Q8_0 GGUF at a pinned revision. Weights expand to FP32 for CPU inference, so allow several GB of RAM. No NeMo, Python, ONNX Runtime or external process is used.
+
+With the HTTPS build, install the model and start the server. For an offline build, use **Get files** and the import command in the library.
+
+```sh
+soulsteads-voice install nemotron-3.5-asr-streaming-0.6b
+soulsteads-voice serve
+```
+
+From another terminal, submit a recording. The usual OpenAI-compatible route returns a single final transcript. Omit language or use `auto` for automatic selection. The library and `GET /v1/models` list accepted codes and locale hints.
+
+```sh
+curl -f http://127.0.0.1:8765/v1/audio/transcriptions \
+  -F model=nemotron-3.5-asr-streaming-0.6b -F language=en-US -F file=@question.wav
+```
+
+For live transcription without an agent, open `ws://127.0.0.1:8765/v1/audio/transcriptions/stream`. This is a Voice WebSocket extension. The multipart API does not implement SSE.
+
+1. Send `{"model":"nemotron-3.5-asr-streaming-0.6b","language":"auto"}` as text within ten seconds. Wait for `ready` while weights load.
+2. Send binary signed little-endian mono PCM16 at 16 kHz, at most 32,000 bytes per message. Frame boundaries need only align with samples. The engine processes 320 ms groups with per-connection attention, convolution and RNN-T state. Replace the displayed text on every `{"type":"partial","text":"…"}`.
+3. Send `{"type":"commit"}` to flush the last short group. Read `{"type":"transcript","text":"…"}` before the server closes the connection. Each connection accepts ten minutes of audio with a 60-second input timeout. Close the stream to cancel.
+
+Streaming refers to incremental output. A CPU may take longer than the audio duration to compute it. Measure on the deployment hardware. The voice-agent and LiveKit paths still recognize completed VAD turns.
 
 ### Optional Sherpa catalog
 
@@ -232,6 +258,41 @@ After `ready`, send continuous binary mono PCM16 little-endian at 16 kHz, includ
 
 Text events carry a `type` of `speech_started`, `speech_stopped`, `transcript`, `reply`, `interrupted`, `done` or `error`. Play binary output frames as 24 kHz mono PCM16. **Flush client playback immediately on `interrupted`.** The client may also send `{"type":"interrupt"}`. The server cancels the pending turn and drops stale output. Native inference already executing may finish in its worker. Cancelling an A2A HTTP call does not guarantee cancellation of remote work. Recognition happens at the end of each utterance and replies are synthesized in short sections.
 
+### Tune voice activity and interruptions
+
+In **Playground → Voice activity detection**, select an audio file, adjust the settings and choose **Test detection**. The local preview measures the first confirmed onset, when the same recording would interrupt an active reply, the number of turns and the audio retained. It runs the Rust detector without calling ASR or an agent. **Filter this upload** applies the settings to Playground requests. **Server configuration** shows the TOML to save for future sessions. Preview changes are local to this page.
+
+To require stronger, more sustained speech during a reply, try this starting point. Tune RMS for your actual microphone level. Timing settings use multiples of 20 ms.
+
+```toml
+[vad]
+mode = 2
+onset_ms = 100
+min_rms = 80
+silence_ms = 500
+pre_roll_ms = 200
+tail_ms = 120
+interrupt_ms = 180
+interrupt_min_rms = 300
+max_speech_ms = 60000
+```
+
+| Setting | Default | Effect |
+| --- | --- | --- |
+| `mode` | 2 | Earshot noise rejection from 0 to 3. Higher settings reject more noise and can miss soft speech. |
+| `onset_ms` | 100 | Require 20–500 ms of consecutive voiced frames to start a turn. |
+| `min_rms` | 0 | Minimum frame RMS in signed PCM16 amplitude units, 0–32767. Zero disables the extra gate. |
+| `silence_ms` | 500 | Wait 100–3000 ms of unvoiced audio to end a turn. |
+| `pre_roll_ms` | 200 | Include 0–1000 ms before the confirmed speech sequence. |
+| `tail_ms` | Same as silence | Keep 0 to `silence_ms` of trailing silence. Trimming does not shorten the decision time. |
+| `interrupt_ms` | Same as onset | Require 20–1000 ms to interrupt a pending reply. Zero disables automatic interruption and ignores incoming speech during a reply. |
+| `interrupt_min_rms` | Same as minimum RMS | Separate 0–32767 gate for starting speech during a reply. |
+| `max_speech_ms` | 60000 | Cap each turn including pre-roll at 1000–60000 ms. Must cover pre-roll plus either onset. |
+
+The server configuration applies to WebSocket and LiveKit sessions. To override a WebSocket session, include a `vad` object in the initial message. The server returns effective settings in `ready`. Between utterances, send `{"type":"configure_vad","vad":{"interrupt_ms":240}}` to change just one field. An accepted update returns `vad_configured` and clears unconfirmed pre-roll. An invalid or mid-utterance update returns `error` without changing settings. Use JSON null to restore inheritance for optional thresholds and tail duration. Send `{"type":"commit"}` to finish confirmed speech immediately. Manual `interrupt` remains available even with automatic interruption disabled.
+
+For a single HTTP transcription or voice turn, pass `-F vad_filter=true` to use server defaults, or `-F 'vad={"mode":1,"silence_ms":360,"tail_ms":80}'` to enable filtering with overrides. Omitted fields inherit the server settings. Interruption thresholds are only used for live replies. The VAD detects speech from anyone, so use headphones or echo cancellation to prevent speaker feedback.
+
 ### LiveKit
 
 Build with `cargo build --release --locked --features livekit`. The Rust SDK downloads WebRTC and requires a recent C++ compiler (tested with Clang 22), pkg-config and GLib development headers on Linux. Set `LIVEKIT_URL` and `LIVEKIT_TOKEN` for a dedicated voice participant with publish and subscribe permission. Give the microphone participant a different identity. Run from the repository root with the example agent or configure your own.
@@ -252,6 +313,8 @@ cargo test --workspace --locked
 cargo test --release --locked local_audio_round_trip -- --ignored
 # On Unix with qwen3-asr and piper installed
 cargo test --release --locked qwen_audio_round_trip -- --ignored
+# With Nemotron streaming and Piper installed
+cargo test --release --locked nemotron_stream_matches -- --ignored
 cargo clippy --locked --all-targets -- -D warnings
 # With optional SDK and WebRTC build dependencies
 cargo test --locked --all-features

@@ -25,6 +25,8 @@ pub struct Turn {
     voice: Option<String>,
     #[arg(long)]
     speed: Option<f32>,
+    #[arg(skip)]
+    vad: Option<Value>,
 }
 
 #[derive(Clone)]
@@ -155,6 +157,7 @@ pub async fn turn(State(app): State<App>, form: Multipart) -> Result<Response, E
         .map(|s| s.parse())
         .transpose()
         .map_err(|_| bad("Invalid speed"))?;
+    let vad = remote::vad_settings(app.config.vad, &fields)?;
     let pipeline = Pipeline::new(
         app,
         Turn {
@@ -164,11 +167,15 @@ pub async fn turn(State(app): State<App>, form: Multipart) -> Result<Response, E
             language: fields.remove("language"),
             voice: fields.remove("voice"),
             speed,
+            vad: None,
         },
     )?;
     let text = pipeline
-        .recognize(remote::decode(bytes, None).await?)
+        .recognize(remote::decode(bytes, vad).await?)
         .await?;
+    if text.is_empty() {
+        return Err(bad("No speech detected"));
+    }
     let reply = pipeline.reply(&text).await?;
     let data = pipeline.speak(reply, format).await?;
     Ok(([(header::CONTENT_TYPE, mime)], data).into_response())
@@ -196,8 +203,12 @@ pub struct Session {
 }
 impl Session {
     pub fn new(app: App, turn: Turn) -> Result<Self, Error> {
+        let settings = match &turn.vad {
+            Some(v) => app.config.vad.overlay(v).map_err(|e| bad(&e.to_string()))?,
+            None => app.config.vad,
+        };
         Ok(Self {
-            detector: vad::Detector::new(app.config.vad),
+            detector: vad::Detector::new(settings),
             pipeline: Pipeline::new(app, turn)?,
             current: None,
         })
@@ -206,8 +217,36 @@ impl Session {
         self.current.take().map(|_| Output::Clear)
     }
     pub fn feed(&mut self, pcm: &[i16]) -> Vec<Output> {
+        let input = self.detector.feed(pcm, self.current.is_some());
+        self.handle(input)
+    }
+    fn control(&mut self, value: Value) -> Result<Vec<Output>, Error> {
+        match value["type"].as_str() {
+            Some("interrupt") => Ok(self.interrupt().into_iter().collect()),
+            Some("commit") => {
+                let end = self.detector.finish();
+                Ok(self.handle(end))
+            }
+            Some("configure_vad") => {
+                if self.detector.speaking() {
+                    return Err(bad("Finish the current utterance first"));
+                }
+                let settings = self
+                    .detector
+                    .settings
+                    .overlay(&value["vad"])
+                    .map_err(|e| bad(&e.to_string()))?;
+                self.detector = vad::Detector::new(settings);
+                Ok(vec![Output::Event(
+                    json!({"type":"vad_configured","vad":settings}),
+                )])
+            }
+            _ => Err(bad("Invalid control message")),
+        }
+    }
+    fn handle(&mut self, input: impl IntoIterator<Item = vad::Event>) -> Vec<Output> {
         let mut events = Vec::new();
-        for event in self.detector.feed(pcm) {
+        for event in input {
             match event {
                 vad::Event::Started => {
                     events.extend(self.interrupt());
@@ -284,7 +323,7 @@ async fn run(app: App, socket: &mut WebSocket) -> Result<(), Error> {
     )?;
     socket
         .send(
-            Output::Event(json!({"type":"ready","input_rate":16000,"output_rate":24000})).message(),
+            Output::Event(json!({"type":"ready","input_rate":16000,"output_rate":24000,"vad":session.detector.settings})).message(),
         )
         .await
         .map_err(|_| upstream())?;
@@ -300,10 +339,10 @@ async fn run(app: App, socket: &mut WebSocket) -> Result<(), Error> {
                     session.feed(&samples)
                 }
                 Some(Ok(Message::Text(s))) => {
-                    if serde_json::from_str::<Value>(&s).ok() != Some(json!({"type":"interrupt"})) {
-                        return Err(bad("Invalid control message"));
+                    match session.control(serde_json::from_str(&s).map_err(|_|bad("Invalid control message"))?) {
+                        Ok(events)=>events,
+                        Err(e)=>vec![Output::Event(json!({"type":"error","message":e.1}))],
                     }
-                    session.interrupt().into_iter().collect()
                 }
                 Some(Ok(Message::Ping(_) | Message::Pong(_))) => continue,
                 _ => return Ok(()),
@@ -368,11 +407,25 @@ mod tests {
             matches!(&events[..],[Output::Clear,Output::Event(v)] if v["type"]=="speech_started")
         );
         assert!(tx.is_closed());
+        assert!(
+            session
+                .control(json!({"type":"configure_vad","vad":{"mode":1}}))
+                .is_err()
+        );
         assert!(session.interrupt().is_none());
         assert!(
             matches!(&session.feed(&[0;16000])[..],[Output::Event(v)] if v["type"]=="speech_stopped")
         );
         assert!(matches!(session.interrupt(), Some(Output::Clear)));
+        session.control(json!({"type":"configure_vad","vad":{"interrupt_ms":0}}))?;
+        session.feed(&tone);
+        let end = session.control(json!({"type":"commit"}))?;
+        assert!(matches!(&end[..],[Output::Event(v)] if v["type"]=="speech_stopped"));
+        assert!(session.feed(&tone).is_empty());
+        assert!(matches!(
+            session.control(json!({"type":"interrupt"}))?.as_slice(),
+            [Output::Clear]
+        ));
         Ok(())
     }
 }

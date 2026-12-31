@@ -235,3 +235,13 @@ audio, output:not(:empty) { display: block; width: 100%; margin-top: 16px; overf
 @media(max-width:640px) {
   .endpoint textarea { min-height: 56px; font-size: 12px; }
 }
+
+#vad-panel { margin: 16px 0; border-block: 1px solid var(--ss-border); padding: 14px 0; }
+#vad-panel summary { cursor: pointer; font-weight: 600; }
+#vad-panel p, #vad-report { color: var(--ss-muted); line-height: 1.5; font-size: 13px; }
+#vad-fields { display: grid; grid-template-columns: repeat(auto-fit, minmax(135px,1fr)); gap: 12px; }
+#playground #vad-fields label { margin: 0; font-size: 13px; }
+#playground #vad-enable { display: inline; width: auto; accent-color: var(--accent); margin-right: 6px; }
+.vad-actions { display: flex; flex-wrap: wrap; gap: 10px; }
+#vad-report:not(:empty), #vad-toml { border-radius: 8px; background: var(--ss-canvas); padding: 12px; margin-top: 10px; }
+#vad-toml { white-space: pre-wrap; overflow-wrap: anywhere; }
