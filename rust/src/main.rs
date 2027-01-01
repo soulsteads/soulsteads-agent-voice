@@ -300,13 +300,16 @@ impl Service {
             let packing_enabled = spec.and_then(|s| s.packed_q8).unwrap_or(config.packed_q8);
             let packed_q8 = match layouts.get(&name) {
                 Some(layout) => layout.packed_q8(packing_enabled),
-                // The built-in Nemotron preset pins a Q8 checkpoint that may not be installed yet.
-                None => b.family == "rust-nemotron" && packing_enabled,
+                // Built-in presets may not be installed yet. Phonon also ships Q4_K.
+                None => {
+                    packing_enabled
+                        && (b.family == "rust-nemotron"
+                            || (b.family == "rust-phonon"
+                                && b.files.iter().any(|f| f.name == "model.q8.gguf")))
+                }
             };
             let device = selector.resolve(
-                config
-                    .audio_device
-                    .for_model(&b.family, spec.and_then(|s| s.device))?,
+                config.audio_device.for_model(spec.and_then(|s| s.device))?,
                 &b.family,
                 packed_q8,
             );

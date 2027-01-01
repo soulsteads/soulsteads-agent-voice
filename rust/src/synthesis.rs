@@ -151,13 +151,7 @@ pub fn start(
                     })?;
                     Ok(())
                 }
-                native::Model::Phonon(m) => {
-                    for frame in m.stream(&text)? {
-                        emit(frame?)?;
-                    }
-                    Ok(())
-                }
-                native::Model::Pocket(m) => m.stream(&text, &voice, emit),
+                native::Model::Flow(m) => m.stream_audio(&text, &voice, emit),
                 _ => anyhow::bail!("Expected a streaming speech model"),
             }
         })

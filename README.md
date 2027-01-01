@@ -284,7 +284,7 @@ Register trusted files at startup using [examples/gguf.toml](examples/gguf.toml)
 | Checkpoint layout | Companion files | Device behavior |
 | --- | --- | --- |
 | NVIDIA Nemotron 3.5 ASR Streaming 0.6B Q8_0 | Self-contained GGUF with embedded RNN-T vocabulary and prompts | Q8_0 matrix projections on supported devices. CUDA, Vulkan and WebGPU also run attention and keep its per-stream key/value cache on the device. |
-| Gradium Phonon 31M English Q8_0 or Q4_K | `config.json`, `tokenizer.json`, `default-voice.safetensors` | CPU uses quantized linears. CUDA can run Q8_0 directly. Metal, Vulkan and the CUDA Q4_K path expand weights at load time. |
+| Gradium Phonon 31M English Q8_0 or Q4_K | `config.json`, `tokenizer.json`, `default-voice.safetensors` | CPU keeps Q8_0 and Q4_K projections packed. CUDA, Vulkan, WebGPU and Metal run Q8_0 projections and expand Q4_K at load time. |
 | Kyutai Pocket TTS English, six-layer flow LM | `tokenizer.json`, `alba.safetensors`, `marius.safetensors` | Q8_0 flow transformer projections on supported devices. Voice caches use FP32. |
 
 GGUF describes the container. The engine still needs matching tensor names, shapes, tokenization and model architecture. Startup rejects unknown layouts, incomplete tensor data and missing companion files. Use verified files from a trusted source. Local registrations bypass the catalog downloader and its checksum verification.
@@ -299,15 +299,17 @@ Register the resulting path under `[gguf.pocket-local]` in your TOML. Use `souls
 
 #### Packed weights and checkpoint loading
 
-By default, Nemotron and Pocket TTS keep eligible Q8_0 linear layers packed on CPU, CUDA, Vulkan, Metal and WebGPU. Pocket on CUDA and large batches on Metal may use temporary dense weights. Nemotron still computes audio features, maintains the convolution and prediction histories and searches the RNN-T vocabulary on CPU. The Pocket codec and voice caches remain in floating point. Safetensors presets are unchanged.
+By default, Nemotron, Phonon and Pocket TTS keep eligible Q8_0 linear layers packed on CPU, CUDA, Vulkan, Metal and WebGPU. Nemotron still computes audio features, maintains the convolution and prediction histories and searches the RNN-T vocabulary on CPU. The speech codecs and voice caches remain in floating point.
 
-On CUDA, Vulkan and WebGPU, each eligible Nemotron layer uploads the normalized attention input once. The device computes queries, keys, values, relative-position scores, softmax and the output projection. Only the projected output returns to the host. Each feed-forward pair also runs on the device with its biases and SiLU activation. CUDA splits long Q8_0 position projections into tiles of up to 16 rows to avoid an FP32 copy of the weight.
+Phonon and Pocket TTS use packed GGUF weights when all flow transformer projections are Q8_0. A mixed flow transformer runs in floating point to preserve dense weights. For Phonon Q8 on Vulkan and Metal, Phonon on WebGPU, and Pocket on all GPU backends, Voice caches the speaker prefix, processes the text and first generation token together and reads each PCM frame and its stop signal in a single transfer. CUDA and Metal split long packed Pocket prompts into groups of at most 16 rows to avoid temporarily expanding weights. The same limit applies to Phonon Q8 on Metal. Phonon on CUDA keeps the ptts BF16 engine and its separate codec stream.
+
+On CUDA, Vulkan and WebGPU, each eligible Nemotron layer uploads the normalized attention input once. The device computes queries, keys, values, relative-position scores, softmax and the output projection. Only the projected output returns to the host. Each feed-forward pair also runs on the device with its biases and SiLU activation. CUDA and Metal split long Q8_0 position projections into tiles of up to 16 rows to avoid an FP32 copy of the weight.
 
 With packing enabled, device attention requires Q8_0 query, key, value, position and output matrices. Mixed-precision layers can still group compatible projections and use CPU attention. The dense setting also supports device attention. CPU and Metal keep their attention histories in host memory.
 
 Each stream has an independent key/value cache. Attention sees the previous 56 frames and up to four new frames. Each GPU layer reserves 72 rows so it can append several chunks before moving the retained history. Across 24 layers this uses **13.5 MiB per stream** in FP32. The `hardware` command reports the planned layer count and buffer size under `gguf.<model>.attention.gpu_layers` and `gpu_kv_bytes_per_stream`. The estimate excludes temporary tensors, allocator overhead and shared weights.
 
-Use `packed_q8 = false` at the top of the TOML or within a Nemotron or Pocket `[gguf.name]` section to expand those matrices to FP32. A per-model setting overrides the global default. Registered Nemotron checkpoints use the packed backend only if at least one projection is Q8_0; dense projections in a mixed checkpoint stay dense. Restart after replacing a registered checkpoint with a different precision layout so device selection uses the new weights. Packed weights reduce memory use. Dense weights can be faster on CPUs without optimized integer kernels. Compare warm requests on your device before choosing a configuration. Differences in arithmetic can change the transcript or generated audio.
+Use `packed_q8 = false` at the top of the TOML or within a Nemotron, Phonon or Pocket `[gguf.name]` section to use dense projections. This option has no effect on Q4_K. A per-model setting overrides the global default. Registered Nemotron checkpoints use the packed backend only if at least one projection is Q8_0. Dense projections in a mixed Nemotron checkpoint stay dense. Restart after replacing a registered checkpoint with a different precision layout so device selection uses the new weights. Packed weights reduce memory use. Dense weights can be faster on CPUs without optimized integer kernels. Compare warm requests on your device before choosing a configuration. Differences in arithmetic can change the transcript or generated audio.
 
 ```toml
 audio_device = "auto"
@@ -322,7 +324,7 @@ device = "cpu"
 packed_q8 = false
 ```
 
-Enable the optional `gguf-mmap` Cargo feature to map Nemotron and Pocket GGUF files during loading. The loader takes a shared file lock and reads through a private, read-only mapping. It uses buffered reads if mapping fails. A lock conflict fails the load. The mapping is released once the backend has loaded its own weights. The default build uses buffered reads.
+Enable the optional `gguf-mmap` Cargo feature to map Nemotron and Pocket GGUF files during loading. The WebGPU and packed Vulkan and Metal paths also map Phonon GGUF files. The loader takes a shared file lock and reads through a private, read-only mapping. It uses buffered reads if mapping fails. A lock conflict fails the load. The mapping is released once the backend has loaded its own weights. The default build uses buffered reads.
 
 **Use mapping only with immutable checkpoints.** File locks are advisory. Replace a file by renaming a completed new file into place. Never truncate or modify a mapped file in place. Unload the model to pick up a replacement.
 
@@ -330,12 +332,11 @@ Run `soulsteads-voice --config voice.toml hardware --probe` to see installed GGU
 
 ### Native acceleration on Linux and macOS
 
-Both systems use CPU by default. Set `audio_device = "auto"` to probe compiled audio backends at startup. Voice tries CUDA, Metal, WebGPU and Vulkan in order, skips known software renderers and uses CPU if no probe succeeds. Phonon skips WebGPU. Explicit devices bypass automatic selection. A probe cannot guarantee a model will fit in memory, and load failures are surfaced to the caller. Choose a build and set the top-level TOML options before any model sections. The `audio_device` and `candle_device` settings are independent.
+Both systems use CPU by default. Set `audio_device = "auto"` to probe compiled audio backends at startup. Voice tries CUDA, Metal, WebGPU and Vulkan in order, skips known software renderers and uses CPU if no probe succeeds. Explicit devices bypass automatic selection. A probe cannot guarantee a model will fit in memory, and load failures are surfaced to the caller. Choose a build and set the top-level TOML options before any model sections. The `audio_device` and `candle_device` settings are independent.
 
 | Models | Setting | Linux | macOS on Apple Silicon |
 | --- | --- | --- | --- |
-| Nemotron 3.5 ASR Streaming projections and Pocket TTS | `audio_device` | `cpu`, `cuda`, `vulkan`, `webgpu` | `cpu`, `metal`, `webgpu` |
-| Phonon | `audio_device` | `cpu`, `cuda`, `vulkan` | `cpu`, `metal` |
+| Nemotron 3.5 ASR Streaming, Phonon and Pocket TTS | `audio_device` | `cpu`, `cuda`, `vulkan`, `webgpu` | `cpu`, `metal`, `webgpu` |
 | Whisper, including custom directories, and Wav2Vec2 | `candle_device` | `cpu`, `cuda` | `cpu`, `metal` |
 | VibeVoice Realtime, Qwen3-TTS, Voxtral TTS and OmniVoice | `candle_device` with `candle-tts` | `cpu`, `cuda` | `cpu`, `metal` |
 
@@ -357,7 +358,7 @@ target/release/soulsteads-voice --config examples/metal.toml serve
 
 Run `soulsteads-voice hardware` for a JSON list of compiled backends. Adding `--probe` initializes each compiled backend and checks matrix multiplication. Audio backends with packed Q8_0 also execute a tiny in-memory GGUF at three batch sizes. See `probe.ok` for the result. Check the adapter name for software drivers such as llvmpipe. Probing requires no model downloads. Run a speech round trip to check model memory requirements and kernels.
 
-A `device` inside a `[gguf.name]` section overrides `audio_device`. When the global setting is `webgpu`, Phonon stays on CPU. An explicit WebGPU override for a Phonon checkpoint is rejected. Set `XN_WEBGPU_DEVICE` to select a raw adapter index. The model library and `GET /v1/models` show the effective backend. Drivers initialize on model load, automatic selection or explicit probe.
+A `device` inside a `[gguf.name]` section overrides `audio_device`. The `webgpu` device supports Phonon Q8_0 and Q4_K, including explicit overrides for registered checkpoints. Set `XN_WEBGPU_DEVICE` to select a raw adapter index. The model library and `GET /v1/models` show the effective backend. Drivers initialize on model load, automatic selection or explicit probe.
 
 Whisper uses Mercury on CPU and Candle’s greedy text decoder on CUDA and Metal. These decoders can produce different transcripts. Piper and Qwen3-ASR remain on CPU. Sherpa uses `provider`.
 
@@ -378,7 +379,7 @@ audio_device = "vulkan"
 | `cargo build --locked --release --features candle-cuda,candle-tts` | Same toolkit, plus a BF16-capable GPU for speech synthesis. |
 | `cargo build --locked --release --features audio-cuda,vulkan` | Both toolchains. Select the device through TOML. |
 
-The `vulkan` feature includes packed kernels through wgpu. For packed Nemotron and Pocket GGUF models, Voice checks that wgpu selected Vulkan and that its adapter name matches the native Vulkan selection. The hardware report labels this path `wgpu-vulkan`. Vulkan's `probe.ok` covers both direct and packed kernels; `native_probe.ok` reports direct Vulkan independently for Phonon and dense models. A non-Q8 Pocket GGUF does not require the packed probe in `auto` mode. Restart after replacing a Pocket checkpoint with one of a different precision so Voice can recompute the device and packing policy. A separate `webgpu` feature enables the explicit `audio_device = "webgpu"` option.
+The `vulkan` feature includes packed kernels through wgpu. For packed Nemotron, Phonon and Pocket GGUF models, Voice checks that wgpu selected Vulkan and that its adapter name matches the native Vulkan selection. The hardware report labels this path `wgpu-vulkan`. Vulkan's `probe.ok` covers both direct and packed kernels. The `native_probe.ok` field reports direct Vulkan independently for dense models and Phonon Q4_K. In `auto` mode these models can use direct Vulkan even when the packed probe fails. A separate `webgpu` feature enables the explicit `audio_device = "webgpu"` option.
 
 Vulkan may select a software driver. On a multi-GPU host, set `XN_VULKAN_DEVICE` and `XN_WEBGPU_DEVICE` to the indices of the desired GPU in each runtime. Enumeration order can differ, and identical adapter names cannot distinguish two cards of the same model. If the backend or name check fails, align the selections or set `packed_q8 = false`. CUDA uses device zero after `CUDA_VISIBLE_DEVICES` filtering. For a combined build, set `audio_device = "cuda"` globally and `device = "vulkan"` on a specific GGUF entry to split models between backends.
 
@@ -541,6 +542,8 @@ cargo clippy --locked --all-targets -- -D warnings
 cargo test --locked --all-features
 # On the corresponding driver and device
 cargo test --locked --features webgpu webgpu_projection -- --ignored
+# With Phonon Q8, Pocket TTS and Whisper Tiny English installed
+cargo test --release --locked --features webgpu streaming_speech_webgpu -- --ignored --nocapture
 cargo test --locked --features metal metal_projection -- --ignored
 # On Apple Silicon with Whisper Tiny English, Wav2Vec2 Base 960h and Piper
 cargo test --release --locked --features metal candle_metal_round_trip -- --ignored

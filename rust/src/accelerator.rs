@@ -1,5 +1,11 @@
 //! Native Rust audio devices are independent of Sherpa's ONNX provider.
 pub mod attention;
+#[cfg(any(
+    test,
+    feature = "audio-cuda",
+    all(feature = "metal", target_os = "macos")
+))]
+pub mod tiled;
 use anyhow::{Result, ensure};
 use serde::{Deserialize, Serialize};
 
@@ -36,15 +42,9 @@ impl AudioDevice {
         Ok(())
     }
 
-    // ptts exposes CPU, CUDA, Metal and Vulkan for Phonon. WebGPU
-    // accelerates only the engines with direct access to xn's backend.
-    pub fn for_model(self, family: &str, explicit: Option<Self>) -> Result<Self> {
+    pub fn for_model(self, explicit: Option<Self>) -> Result<Self> {
         let selected = explicit.unwrap_or(self);
         selected.validate()?;
-        if family == "rust-phonon" && selected == Self::Webgpu {
-            ensure!(explicit.is_none(), "Phonon does not support WebGPU");
-            return Ok(Self::Cpu);
-        }
         Ok(selected)
     }
 
@@ -279,29 +279,6 @@ pub trait Checkpoint {
 
 struct Weights<Q: xn::BackendQ> {
     root: xn::nn::Path<Q::B>,
-    tile_q8: bool,
-}
-
-// xn 0.2.17's CUDA Q8_0 kernels accept up to 16 input rows. A larger
-// projection (notably Nemotron's 60 relative positions) otherwise expands
-// the entire weight for cuBLAS. Split and reassemble on-device.
-fn tiled_q8<B: xn::Backend>(
-    input: &xn::Tensor<f32, B>,
-    project: impl Fn(&xn::Tensor<f32, B>) -> xn::Result<xn::Tensor<f32, B>>,
-) -> xn::Result<xn::Tensor<f32, B>> {
-    const ROWS: usize = 16;
-    let (frames, _) = input.dims2()?;
-    if frames <= ROWS {
-        return project(input);
-    }
-    let mut tiles = Vec::with_capacity(frames.div_ceil(ROWS));
-    for start in (0..frames).step_by(ROWS) {
-        let slice = input
-            .narrow(0, start..(start + ROWS).min(frames))?
-            .contiguous()?;
-        tiles.push(project(&slice)?);
-    }
-    xn::Tensor::cat(&tiles.iter().collect::<Vec<_>>(), 0)
 }
 
 impl<Q: xn::BackendQ<T = f32>> Checkpoint for Weights<Q> {
@@ -330,13 +307,8 @@ impl<Q: xn::BackendQ<T = f32>> Checkpoint for Weights<Q> {
             "Invalid Q8_0 matrix"
         );
         let linear = Q::linear_load(self.root.pp(name), cols, rows)?;
-        let tile = self.tile_q8;
         Ok(device_op(self.root.device(), cols, rows, move |input| {
-            if tile {
-                tiled_q8(input, |x| linear.forward(x))
-            } else {
-                linear.forward(input)
-            }
+            linear.forward(input)
         }))
     }
 
@@ -372,10 +344,7 @@ impl Hardware {
             device: Q::B,
         ) -> Result<Box<dyn Checkpoint>> {
             let root = xn::nn::VB::load_gguf(reader, device)?.root();
-            Ok(Box::new(Weights::<Q> {
-                root,
-                tile_q8: false,
-            }))
+            Ok(Box::new(Weights::<Q> { root }))
         }
         let _ = packed;
         match self {
@@ -386,11 +355,7 @@ impl Hardware {
             }
             #[cfg(feature = "audio-cuda")]
             Self::Cuda(d) => {
-                let root = xn::nn::VB::load_gguf(reader, d.clone())?.root();
-                Ok(Box::new(Weights::<xn::cuda_backend::q8::Q8<f32>> {
-                    root,
-                    tile_q8: true,
-                }))
+                load::<tiled::TiledQ8<xn::cuda_backend::q8::Q8<f32>>>(reader, d.clone())
             }
             #[cfg(any(feature = "vulkan", feature = "webgpu"))]
             Self::Webgpu(d) if !packed => {
@@ -399,7 +364,9 @@ impl Hardware {
             #[cfg(any(feature = "webgpu", feature = "vulkan"))]
             Self::Webgpu(d) => load::<xn::webgpu_backend::quantization::Q8F32>(reader, d.clone()),
             #[cfg(all(feature = "metal", target_os = "macos"))]
-            Self::Metal(d) => load::<xn::metal_backend::q8::Q8<f32>>(reader, d.clone()),
+            Self::Metal(d) => {
+                load::<tiled::TiledQ8<xn::metal_backend::q8::Q8<f32>>>(reader, d.clone())
+            }
             #[cfg(feature = "vulkan")]
             Self::Vulkan(d) => load::<xn::Unquantized<f32, xn::VulkanDevice>>(reader, d.clone()),
         }
@@ -460,20 +427,6 @@ mod tests {
         assert!(verify_vulkan_adapter(native, "WebGPU (GPU (A) (Vulkan))").is_ok());
         assert!(verify_vulkan_adapter(native, "WebGPU (GPU (A) (Gl))").is_err());
         assert!(verify_vulkan_adapter(native, "WebGPU (GPU (B) (Vulkan))").is_err());
-    }
-
-    #[test]
-    fn q8_tiles_bound_rows_and_preserve_order() -> Result<()> {
-        for frames in [1, 16, 17, 60] {
-            let data: Vec<_> = (0..frames * 32).map(|i| i as f32).collect();
-            let x = xn::Tensor::from_vec(data.clone(), (frames, 32), &xn::CPU)?;
-            let result = tiled_q8(&x, |tile| {
-                assert!((1..=16).contains(&tile.dims()[0]));
-                Ok(tile.clone())
-            })?;
-            assert_eq!(result.to_vec()?, data);
-        }
-        Ok(())
     }
 
     // Scalar reference for the test GGUF below. Q, position and output
@@ -672,18 +625,18 @@ mod tests {
         let app = crate::Service::new(cfg)?;
         for entry in app.models.values() {
             match entry.bundle.family.as_str() {
-                "rust-phonon" => assert_eq!(entry.device, AudioDevice::Cpu),
-                "rust-pocket" | "rust-nemotron" => assert_eq!(entry.device, AudioDevice::Webgpu),
+                "rust-phonon" | "rust-pocket" | "rust-nemotron" => {
+                    assert_eq!(entry.device, AudioDevice::Webgpu)
+                }
                 _ => {}
             }
         }
-        assert!(
-            AudioDevice::Cpu
-                .for_model("rust-phonon", Some(AudioDevice::Webgpu))
-                .is_err()
+        assert_eq!(
+            AudioDevice::Cpu.for_model(Some(AudioDevice::Webgpu))?,
+            AudioDevice::Webgpu
         );
         assert_eq!(
-            AudioDevice::Webgpu.for_model("rust-pocket", Some(AudioDevice::Cpu))?,
+            AudioDevice::Webgpu.for_model(Some(AudioDevice::Cpu))?,
             AudioDevice::Cpu
         );
         Ok(())

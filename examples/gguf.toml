@@ -1,7 +1,7 @@
 # Pick a compiled accelerator per audio model or fall back to CPU.
 # Set audio_device = "auto" to opt into device probes at startup.
 audio_device = "cpu"
-packed_q8 = true  # Nemotron and Pocket GGUF projections where supported
+packed_q8 = true  # Nemotron, Phonon and Pocket GGUF projections where supported
 
 # These are examples of local, operator-owned files. Keep only entries you use.
 [gguf.meeting-asr]

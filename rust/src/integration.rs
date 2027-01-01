@@ -662,8 +662,36 @@ async fn check_nemotron_stream(app: Arc<Service>) -> Result<()> {
 #[tokio::test]
 #[ignore = "requires Rust Phonon, Pocket TTS and Whisper Tiny English weights"]
 async fn streaming_speech_round_trip() -> Result<()> {
-    let prefix = if cfg!(feature = "onnx") { "rust-" } else { "" };
     let app = streaming_test_service(&["phonon-31m-en", "pocket-tts"], &["whisper-tiny.en"])?;
+    check_streaming_speech(app).await
+}
+
+#[cfg(feature = "webgpu")]
+#[tokio::test]
+#[ignore = "requires a wgpu adapter, Phonon Q8, Pocket TTS and Whisper Tiny English"]
+async fn streaming_speech_webgpu() -> Result<()> {
+    let mut config = Config {
+        audio_device: AudioDevice::Webgpu,
+        ..Default::default()
+    };
+    if let Some(dir) = std::env::var_os("VOICE_TEST_MODEL_DIR") {
+        config.model_dir = dir.into();
+    }
+    let app = Arc::new(Service::new(config)?);
+    let id = if cfg!(feature = "onnx") {
+        "rust-phonon-31m-en"
+    } else {
+        "phonon-31m-en"
+    };
+    let row = &hardware::inventory(&app, false)["gguf"][id];
+    assert_eq!(row["device"], "webgpu");
+    assert_eq!(row["packed_q8"], true);
+    assert_eq!(row["q8_0"]["matrices"], 24);
+    check_streaming_speech(app).await
+}
+
+async fn check_streaming_speech(app: Arc<Service>) -> Result<()> {
+    let prefix = if cfg!(feature = "onnx") { "rust-" } else { "" };
     let base = listen(api(app.clone())).await?;
     for (model, voice, format) in [
         ("phonon-31m-en", "default", "pcm"),

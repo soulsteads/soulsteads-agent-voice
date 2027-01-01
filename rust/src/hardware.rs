@@ -91,9 +91,6 @@ impl Selector {
             return Cpu;
         }
         for device in [Cuda, Metal, Webgpu, Vulkan] {
-            if device == Webgpu && family == "rust-phonon" {
-                continue;
-            }
             let ok = match self
                 .checked
                 .iter()
@@ -234,10 +231,7 @@ fn gguf_sizes(
         let packed_projection = if layout.family == "rust-nemotron" {
             crate::gguf::is_nemotron_q8_projection(&key, &info)
         } else {
-            info.ggml_dtype == GgmlDType::Q8_0
-                && info.shape.rank() == 2
-                && key.ends_with(".weight")
-                && key.starts_with("flow_lm.transformer.layers.")
+            info.ggml_dtype == GgmlDType::Q8_0 && crate::gguf::is_flow_projection(&key, &info)
         };
         if packed_projection {
             count += 1;
@@ -312,6 +306,26 @@ mod tests {
             dir.join("dense.gguf").display(),
             dir.join("packed.gguf").display()
         ))?)
+    }
+
+    #[test]
+    fn phonon_packing_matches_checkpoint_and_configuration() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let id = if cfg!(feature = "onnx") {
+            "rust-phonon-31m-en"
+        } else {
+            "phonon-31m-en"
+        };
+        for enabled in [true, false] {
+            let app = crate::Service::new(crate::Config {
+                model_dir: dir.path().into(),
+                packed_q8: enabled,
+                ..Default::default()
+            })?;
+            assert_eq!(app.models[id].q8_policy(), Some(enabled));
+            assert_eq!(app.models[&format!("{id}-q4k")].q8_policy(), Some(false));
+        }
+        Ok(())
     }
 
     #[test]

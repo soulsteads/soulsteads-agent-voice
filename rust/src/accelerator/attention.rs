@@ -1,6 +1,6 @@
 //! FastConformer attention. A model shares immutable device tensors, while
 //! each invocation of the factory owns a separate history for one microphone.
-use super::{Linear, Weights, tiled_q8};
+use super::{Linear, Weights};
 use crate::nemotron::{CHUNK_FRAMES, LEFT};
 use anyhow::{Result, ensure};
 use std::sync::Arc;
@@ -50,11 +50,7 @@ pub(super) fn load<Q: BackendQ<T = f32>>(
     let linear = |key| Linear::<Q>::load(path.pp(key), width, width);
     let pos = Tensor::from_vec(positions.to_vec(), (OFFSETS, width), path.device())?;
     let projection = linear("linear_pos")?;
-    let relative = if weights.tile_q8 {
-        tiled_q8(&pos, |x| projection.apply(x))?
-    } else {
-        projection.apply(&pos)?
-    };
+    let relative = projection.apply(&pos)?;
     let layer = Arc::new(Layer::<Q> {
         query: linear("linear_q")?,
         key: linear("linear_k")?,

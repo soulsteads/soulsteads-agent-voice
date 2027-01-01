@@ -79,7 +79,13 @@ pub struct Layout {
     pub family: &'static str,
     pub dtype: GgmlDType,
     pub bytes: u64,
-    nemotron_has_q8_projections: bool,
+    pub projection_quant: Option<GgmlDType>,
+}
+
+pub fn is_flow_projection(key: &str, info: &TensorInfo) -> bool {
+    info.shape.rank() == 2
+        && key.starts_with("flow_lm.transformer.layers.")
+        && key.ends_with(".weight")
 }
 
 pub fn is_nemotron_q8_projection(key: &str, info: &TensorInfo) -> bool {
@@ -91,14 +97,7 @@ pub fn is_nemotron_q8_projection(key: &str, info: &TensorInfo) -> bool {
 
 impl Layout {
     pub fn packed_q8(&self, enabled: bool) -> bool {
-        match self.family {
-            "rust-nemotron" => enabled && self.nemotron_has_q8_projections,
-            _ => self.pocket_packed_q8(enabled),
-        }
-    }
-
-    pub fn pocket_packed_q8(&self, enabled: bool) -> bool {
-        enabled && self.family == "rust-pocket" && self.dtype == GgmlDType::Q8_0
+        enabled && self.projection_quant == Some(GgmlDType::Q8_0)
     }
 
     pub fn inspect(path: &Path) -> Result<Self> {
@@ -152,7 +151,14 @@ impl Layout {
                 family,
                 dtype: layer.ggml_dtype,
                 bytes,
-                nemotron_has_q8_projections: false,
+                // ptts uses a single backend for the whole flow transformer.
+                // Never requantize a dense or Q4_K layer in a mixed checkpoint.
+                projection_quant: t
+                    .iter()
+                    .all(|(key, info)| {
+                        !is_flow_projection(key, info) || info.ggml_dtype == layer.ggml_dtype
+                    })
+                    .then_some(layer.ggml_dtype),
             };
             return Ok((layout, contents));
         }
@@ -166,9 +172,10 @@ impl Layout {
                 family: "rust-nemotron",
                 dtype: layer.ggml_dtype,
                 bytes,
-                nemotron_has_q8_projections: t
+                projection_quant: t
                     .iter()
-                    .any(|(key, info)| is_nemotron_q8_projection(key, info)),
+                    .any(|(key, info)| is_nemotron_q8_projection(key, info))
+                    .then_some(GgmlDType::Q8_0),
             };
             return Ok((layout, contents));
         }
@@ -191,10 +198,6 @@ pub fn register(
         );
         let layout =
             Layout::inspect(&spec.path).with_context(|| format!("Invalid GGUF model {name}"))?;
-        ensure!(
-            spec.packed_q8.is_none() || matches!(layout.family, "rust-nemotron" | "rust-pocket"),
-            "packed_q8 applies only to Nemotron and Pocket TTS"
-        );
         let files: &[&str] = match layout.family {
             "rust-phonon" => &["config.json", "tokenizer.json", "default-voice.safetensors"],
             "rust-pocket" => &["tokenizer.json", "alba.safetensors", "marius.safetensors"],
@@ -229,6 +232,54 @@ mod tests {
         Device, Tensor,
         quantized::{QTensor, gguf_file},
     };
+
+    #[test]
+    fn phonon_packing_respects_mixed_precision_and_overrides() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let first = QTensor::quantize(
+            &Tensor::zeros((2048, 512), candle_core::DType::F32, &Device::Cpu)?,
+            GgmlDType::Q8_0,
+        )?;
+        let dense = QTensor::quantize(&Tensor::new(&[[1f32; 32]], &Device::Cpu)?, GgmlDType::F32)?;
+        for (name, second) in [("q8", &first), ("mixed", &dense)] {
+            gguf_file::write(
+                &mut File::create(dir.path().join(format!("{name}.gguf")))?,
+                &[],
+                &[
+                    ("flow_lm.transformer.layers.0.linear1.weight", &first),
+                    ("flow_lm.transformer.layers.1.linear1.weight", second),
+                    ("flow_lm.bos_emb", &dense),
+                    (
+                        "mimi.decoder_transformer.transformer.layers.0.linear1.weight",
+                        &dense,
+                    ),
+                ],
+            )?;
+        }
+        for file in ["config.json", "tokenizer.json", "default-voice.safetensors"] {
+            File::create(dir.path().join(file))?;
+        }
+        let cfg = toml::from_str(&format!(
+            r#"
+            model_dir = '{0}'
+            packed_q8 = false
+            [gguf.ph]
+            path = '{0}/q8.gguf'
+            packed_q8 = true
+            [gguf.mixed]
+            path = '{0}/mixed.gguf'
+            packed_q8 = true
+            [gguf.expanded]
+            path = '{0}/q8.gguf'
+        "#,
+            dir.path().display()
+        ))?;
+        let app = crate::Service::new(cfg)?;
+        assert_eq!(app.models["ph"].q8_policy(), Some(true));
+        assert_eq!(app.models["mixed"].q8_policy(), Some(false));
+        assert_eq!(app.models["expanded"].q8_policy(), Some(false));
+        Ok(())
+    }
 
     #[test]
     fn checkpoint_reader_preserves_random_access() -> Result<()> {

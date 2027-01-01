@@ -46,8 +46,7 @@ pub struct Entry {
 pub enum Model {
     #[cfg(feature = "candle-tts")]
     VibeVoice(Box<dyn any_tts::TtsModel>),
-    Phonon(ptts::synth::Synth),
-    Pocket(Box<dyn crate::local_tts::Pocket>),
+    Flow(Box<dyn crate::local_tts::StreamingVoice>),
     Nemotron(std::sync::Arc<crate::nemotron::Engine>),
     Whisper(crate::whisper::Engine),
     Wav2Vec(Box<crate::wav2vec::Engine>),
@@ -73,8 +72,12 @@ impl Entry {
         self.checkpoint.is_some() || self.bundle.files.iter().any(|f| f.name.ends_with(".gguf"))
     }
     pub fn q8_policy(&self) -> Option<bool> {
-        (self.is_gguf() && matches!(self.bundle.family.as_str(), "rust-pocket" | "rust-nemotron"))
-            .then_some(self.packed_q8)
+        (self.is_gguf()
+            && matches!(
+                self.bundle.family.as_str(),
+                "rust-phonon" | "rust-pocket" | "rust-nemotron"
+            ))
+        .then_some(self.packed_q8)
     }
     pub fn weights(&self, root: &Path) -> Result<PathBuf> {
         if let Some(path) = &self.checkpoint {
@@ -104,11 +107,12 @@ impl Entry {
                 );
                 Ok(Model::VibeVoice(model))
             }
-            "rust-phonon" => Ok(Model::Phonon(crate::local_tts::phonon(
+            "rust-phonon" => Ok(Model::Flow(crate::local_tts::phonon(
                 &self.weights(&root)?,
                 self.device,
+                self.packed_q8,
             )?)),
-            "rust-pocket" => Ok(Model::Pocket(crate::local_tts::pocket(
+            "rust-pocket" => Ok(Model::Flow(crate::local_tts::pocket(
                 &self.weights(&root)?,
                 self.device,
                 self.packed_q8,

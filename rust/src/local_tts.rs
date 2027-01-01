@@ -3,14 +3,15 @@ use crate::{AudioDevice, accelerator::Hardware};
 use anyhow::{Context, Result, ensure};
 use ptts::{
     checkpoint::{Checkpoint, ResolveOptions},
-    flow_lm::{NormalRng, StepInput},
+    flow_lm::{FlowLMState, NormalRng, StepInput},
+    plan::{self, EosPolicy, FadeIn},
     preprocess::Lang,
     synth::{DeviceKind, Quant, Synth},
     tok::Tok,
     transformer::{LayerAttentionState, StreamingMHAState, StreamingTransformerState},
-    tts_model::{TTSModel, prepare_text_prompt, split_into_best_sentences},
+    tts_model::{MAX_TOKENS_PER_CHUNK, TTSModel, TTSState, split_into_best_sentences},
 };
-use std::path::Path;
+use std::{io::Seek, path::Path};
 use xn::{Backend, BackendQ, Tensor, Unquantized};
 
 /// Streaming presets list their default speaker first.
@@ -36,16 +37,29 @@ pub fn voices<'a>(family: &str, _config: &'a crate::Config) -> Option<Vec<&'a st
     }
 }
 
-pub fn phonon(path: &Path, device: AudioDevice) -> Result<Synth> {
+pub fn phonon(
+    path: &Path,
+    device: AudioDevice,
+    packed_q8: bool,
+) -> Result<Box<dyn StreamingVoice>> {
     use candle_core::quantized::GgmlDType;
     let root = path.parent().context("Missing Phonon directory")?;
-    let layout = crate::gguf::Layout::inspect(path)?;
+    let mut file = crate::gguf::Reader::open(path)?;
+    let (layout, _) = crate::gguf::Layout::read(&mut file)?;
     ensure!(layout.family == "rust-phonon", "Expected Phonon GGUF");
-    // Vulkan and Metal accept float linears. The xn reader expands quantized GGUF
-    // tensors at load time when the requested compute type is F32.
-    let quant = match (layout.dtype, device) {
-        (GgmlDType::Q8_0, AudioDevice::Cpu | AudioDevice::Cuda) => Quant::Q80,
-        (GgmlDType::Q4K, AudioDevice::Cpu) => Quant::Q4k,
+    let packed = layout.packed_q8(packed_q8);
+    // ptts's high-level builder has no WebGPU backend or packed Metal/Vulkan
+    // variants. Use the same generic flow LM and codec as Pocket for those.
+    if device == AudioDevice::Webgpu
+        || (packed && matches!(device, AudioDevice::Vulkan | AudioDevice::Metal))
+    {
+        file.rewind()?;
+        return load_flow(path, device, packed, Some(file), Family::Phonon);
+    }
+    drop(file);
+    let quant = match (layout.projection_quant, device) {
+        (Some(GgmlDType::Q8_0), _) if packed => Quant::Q80,
+        (Some(GgmlDType::Q4K), AudioDevice::Cpu) => Quant::Q4k,
         _ => Quant::F32,
     };
     let backend = match device {
@@ -54,7 +68,7 @@ pub fn phonon(path: &Path, device: AudioDevice) -> Result<Synth> {
         AudioDevice::Vulkan => DeviceKind::Vulkan,
         AudioDevice::Cuda => DeviceKind::Cuda,
         AudioDevice::Metal => DeviceKind::Metal,
-        AudioDevice::Webgpu => anyhow::bail!("Phonon does not support WebGPU"),
+        AudioDevice::Webgpu => unreachable!("WebGPU uses the flow model"),
     };
     let ck = Checkpoint::resolve(
         root,
@@ -73,7 +87,21 @@ pub fn phonon(path: &Path, device: AudioDevice) -> Result<Synth> {
         synth.sample_rate() == 24000,
         "Unexpected Phonon sample rate"
     );
-    Ok(synth)
+    Ok(Box::new(synth))
+}
+
+impl StreamingVoice for Synth {
+    fn stream_audio(
+        &self,
+        text: &str,
+        _voice: &str,
+        emit: &mut dyn FnMut(Vec<f32>) -> Result<()>,
+    ) -> Result<()> {
+        for frame in self.stream(text)? {
+            emit(frame?)?;
+        }
+        Ok(())
+    }
 }
 
 struct Voice<B: Backend> {
@@ -128,8 +156,8 @@ impl<B: Backend> Voice<B> {
     }
 }
 
-pub trait Pocket: Send {
-    fn stream(
+pub trait StreamingVoice: Send {
+    fn stream_audio(
         &self,
         text: &str,
         voice: &str,
@@ -137,60 +165,105 @@ pub trait Pocket: Send {
     ) -> Result<()>;
 }
 
-struct PocketModel<Q: BackendQ<T = f32>> {
-    model: TTSModel<Q>,
-    alba: Voice<Q::B>,
-    marius: Voice<Q::B>,
+#[derive(Clone, Copy)]
+enum Family {
+    Phonon,
+    Pocket,
 }
 
-pub fn pocket(path: &Path, device: AudioDevice, packed_q8: bool) -> Result<Box<dyn Pocket>> {
+enum Voices<B: Backend> {
+    Phonon(Voice<B>),
+    Pocket { alba: Voice<B>, marius: Voice<B> },
+}
+
+struct FlowModel<Q: BackendQ<T = f32>> {
+    model: TTSModel<Q>,
+    voices: Voices<Q::B>,
+    frame_rate: f64,
+}
+
+pub fn pocket(
+    path: &Path,
+    device: AudioDevice,
+    packed_q8: bool,
+) -> Result<Box<dyn StreamingVoice>> {
     let mut gguf_reader = None;
     let mut packed = false;
     if path.extension().is_some_and(|s| s == "gguf") {
-        use std::io::Seek;
         let mut file = crate::gguf::Reader::open(path)?;
         let (layout, _) = crate::gguf::Layout::read(&mut file)?;
         ensure!(layout.family == "rust-pocket", "Expected Pocket GGUF");
         file.rewind()?;
-        packed = layout.pocket_packed_q8(packed_q8);
+        packed = layout.packed_q8(packed_q8);
         gguf_reader = Some(file);
     }
+    load_flow(path, device, packed, gguf_reader, Family::Pocket)
+}
+
+fn load_flow(
+    path: &Path,
+    device: AudioDevice,
+    packed: bool,
+    gguf_reader: Option<crate::gguf::Reader>,
+    family: Family,
+) -> Result<Box<dyn StreamingVoice>> {
     match device.open()?.for_weights(packed)? {
         Hardware::Cpu if packed => {
-            PocketModel::<xn::quantized::Q80F32>::load(path, &xn::CPU, gguf_reader)
+            FlowModel::<xn::quantized::Q80F32>::load(path, &xn::CPU, gguf_reader, family)
         }
-        Hardware::Cpu => PocketModel::<Unquantized<f32, _>>::load(path, &xn::CPU, gguf_reader),
+        Hardware::Cpu => {
+            FlowModel::<Unquantized<f32, _>>::load(path, &xn::CPU, gguf_reader, family)
+        }
         #[cfg(feature = "vulkan")]
-        Hardware::Vulkan(d) => PocketModel::<Unquantized<f32, _>>::load(path, &d, gguf_reader),
-        #[cfg(feature = "audio-cuda")]
-        Hardware::Cuda(d) if packed => {
-            PocketModel::<xn::cuda_backend::q8::Q8<f32>>::load(path, &d, gguf_reader)
+        Hardware::Vulkan(d) => {
+            FlowModel::<Unquantized<f32, _>>::load(path, &d, gguf_reader, family)
         }
         #[cfg(feature = "audio-cuda")]
-        Hardware::Cuda(d) => PocketModel::<Unquantized<f32, _>>::load(path, &d, gguf_reader),
+        Hardware::Cuda(d) if packed => FlowModel::<
+            crate::accelerator::tiled::TiledQ8<xn::cuda_backend::q8::Q8<f32>>,
+        >::load(path, &d, gguf_reader, family),
+        #[cfg(feature = "audio-cuda")]
+        Hardware::Cuda(d) => FlowModel::<Unquantized<f32, _>>::load(path, &d, gguf_reader, family),
         #[cfg(any(feature = "webgpu", feature = "vulkan"))]
         Hardware::Webgpu(d) if packed => {
-            PocketModel::<xn::webgpu_backend::quantization::Q8F32>::load(path, &d, gguf_reader)
+            FlowModel::<xn::webgpu_backend::quantization::Q8F32>::load(
+                path,
+                &d,
+                gguf_reader,
+                family,
+            )
         }
         #[cfg(any(feature = "webgpu", feature = "vulkan"))]
-        Hardware::Webgpu(d) => PocketModel::<Unquantized<f32, _>>::load(path, &d, gguf_reader),
-        #[cfg(all(feature = "metal", target_os = "macos"))]
-        Hardware::Metal(d) if packed => {
-            PocketModel::<xn::metal_backend::q8::Q8<f32>>::load(path, &d, gguf_reader)
+        Hardware::Webgpu(d) => {
+            FlowModel::<Unquantized<f32, _>>::load(path, &d, gguf_reader, family)
         }
         #[cfg(all(feature = "metal", target_os = "macos"))]
-        Hardware::Metal(d) => PocketModel::<Unquantized<f32, _>>::load(path, &d, gguf_reader),
+        Hardware::Metal(d) if packed => FlowModel::<
+            crate::accelerator::tiled::TiledQ8<xn::metal_backend::q8::Q8<f32>>,
+        >::load(path, &d, gguf_reader, family),
+        #[cfg(all(feature = "metal", target_os = "macos"))]
+        Hardware::Metal(d) => FlowModel::<Unquantized<f32, _>>::load(path, &d, gguf_reader, family),
     }
 }
 
-impl<Q: BackendQ<T = f32>> PocketModel<Q> {
+impl<Q: BackendQ<T = f32>> FlowModel<Q> {
     fn load(
         path: &Path,
         device: &Q::B,
         gguf_reader: Option<crate::gguf::Reader>,
-    ) -> Result<Box<dyn Pocket>> {
-        let root = path.parent().context("Missing Pocket TTS directory")?;
-        let cfg = serde_json::from_str(include_str!("../../assets/pocket-english.json"))?;
+        family: Family,
+    ) -> Result<Box<dyn StreamingVoice>> {
+        let root = path.parent().context("Missing voice directory")?;
+        let cfg = match family {
+            Family::Pocket => {
+                serde_json::from_str(include_str!("../../assets/pocket-english.json"))?
+            }
+            Family::Phonon => ptts::checkpoint::read_config(root.join("config.json"))?,
+        };
+        ensure!(
+            cfg.mimi.sample_rate == 24000 && cfg.mimi.frame_rate == 12.5,
+            "Expected a 24 kHz, 12.5 fps voice"
+        );
         let weights = match gguf_reader {
             Some(file) => {
                 xn::nn::VB::load_gguf_with_key_map(file, device.clone(), ptts::loader::remap_key)?
@@ -199,60 +272,160 @@ impl<Q: BackendQ<T = f32>> PocketModel<Q> {
             None => ptts::loader::load_weights::<Q>(path, device)?,
         };
         let tokenizer = Tok::open(&root.join("tokenizer.json"))?;
-        let model = TTSModel::load(&weights, Box::new(tokenizer), &cfg, &Default::default())?;
+        let model = TTSModel::<Q>::load(&weights, Box::new(tokenizer), &cfg, &Default::default())?;
+        let voices = match family {
+            Family::Pocket => Voices::Pocket {
+                alba: Voice::load(&root.join("alba.safetensors"), device)?,
+                marius: Voice::load(&root.join("marius.safetensors"), device)?,
+            },
+            Family::Phonon => {
+                let embedding = ptts::loader::load_voice_emb(
+                    &root.join("default-voice.safetensors"),
+                    cfg.embeddings_ext.as_deref(),
+                    model.speaker_proj(),
+                    device,
+                )?;
+                let length = model.voice_prompt_len(embedding.dims3()?.1);
+                let mut state = model.init_flow_lm_state(1, length)?;
+                model.prompt_audio(&mut state, &embedding)?;
+                Voices::Phonon(Voice {
+                    prefix: state.flow_lm_state.transformer_state,
+                    length,
+                })
+            }
+        };
         Ok(Box::new(Self {
             model,
-            alba: Voice::load(&root.join("alba.safetensors"), device)?,
-            marius: Voice::load(&root.join("marius.safetensors"), device)?,
+            voices,
+            frame_rate: cfg.mimi.frame_rate,
         }))
     }
 }
-impl<Q: BackendQ<T = f32>> Pocket for PocketModel<Q> {
-    fn stream(
+
+// Batch size one. Keep the termination logit on-device through codec
+// decoding, then read it back alongside the PCM in one transfer.
+fn read_frame<B: Backend>(pcm: Tensor<f32, B>, logit: Tensor<f32, B>) -> Result<(Vec<f32>, f32)> {
+    ensure!(
+        logit.elem_count() == 1,
+        "Expected a single speech termination logit"
+    );
+    if std::any::TypeId::of::<B>() == std::any::TypeId::of::<xn::CpuDevice>() {
+        return Ok((pcm.to_vec()?, logit.to_vec()?[0]));
+    }
+    combined_readback(pcm, logit)
+}
+
+fn combined_readback<B: Backend>(
+    pcm: Tensor<f32, B>,
+    logit: Tensor<f32, B>,
+) -> Result<(Vec<f32>, f32)> {
+    let mut samples = Tensor::cat(
+        &[&pcm.reshape((pcm.elem_count(),))?, &logit.reshape((1,))?],
+        0,
+    )?
+    .to_vec()?;
+    let value = samples.pop().context("Missing speech termination logit")?;
+    Ok((samples, value))
+}
+
+impl<Q: BackendQ<T = f32>> StreamingVoice for FlowModel<Q> {
+    fn stream_audio(
         &self,
         text: &str,
         voice: &str,
         emit: &mut dyn FnMut(Vec<f32>) -> Result<()>,
     ) -> Result<()> {
-        let voice = match voice {
-            "alba" => &self.alba,
-            "marius" => &self.marius,
-            _ => anyhow::bail!("Unknown Pocket TTS voice"),
-        };
         let tokenizer = self
             .model
             .flow_lm
             .conditioner
             .tokenizer
             .as_deref()
-            .context("Missing Pocket TTS tokenizer")?;
-        let mut rng = NormalRng::new(0.7, 42)?;
-        for chunk in split_into_best_sentences(tokenizer, text, None)? {
-            let (prompt, tail) = prepare_text_prompt(&chunk);
-            let tokens = tokenizer.encode(&prompt)?;
-            let limit = (5 * tokens.len() + 40).min(1024);
-            let budget = voice.length + tokens.len() + limit + 1;
-            let mut state = self.model.init_flow_lm_state(1, 1)?;
-            state.flow_lm_state.transformer_state = voice.prefix.with_seq_budget(budget)?;
-            self.model.prompt_text(&mut state, &tokens)?;
+            .context("Missing voice tokenizer")?;
+        let (voice, chunks, mut rng, phonon) = match &self.voices {
+            Voices::Phonon(default) => {
+                let chunks = plan::chunks(
+                    tokenizer,
+                    text,
+                    Lang::En.into(),
+                    MAX_TOKENS_PER_CHUNK,
+                    self.frame_rate,
+                )?;
+                (
+                    default,
+                    chunks,
+                    NormalRng::new(0.3, 4242424242424242)?,
+                    true,
+                )
+            }
+            Voices::Pocket { alba, marius } => {
+                let speaker = match voice {
+                    "alba" => alba,
+                    "marius" => marius,
+                    _ => anyhow::bail!("Unknown Pocket TTS voice"),
+                };
+                let mut chunks = Vec::new();
+                for sentence in split_into_best_sentences(tokenizer, text, None)? {
+                    let mut chunk = plan::Chunk::new(sentence, tokenizer, self.frame_rate)?;
+                    // Preserve Pocket's frame limit and one extra tail frame.
+                    chunk.frame_budget = (5 * chunk.tokens.len() + 40).min(1024);
+                    chunk.frames_after_eos += 1;
+                    chunks.push(chunk);
+                }
+                (speaker, chunks, NormalRng::new(0.7, 42)?, false)
+            }
+        };
+        for chunk in chunks {
+            let budget = voice.length + chunk.tokens.len() + chunk.frame_budget + 1;
+            // Each utterance owns its writable cache. No dummy one-frame
+            // transformer allocation before copying the immutable prefix.
+            let prefix = voice.prefix.with_seq_budget(budget)?;
+            let mut state = TTSState {
+                flow_lm_state: FlowLMState::new(prefix, None),
+            };
+            self.model.prompt_text_and_bos(&mut state, &chunk.tokens)?;
             let mut mimi = self.model.init_mimi_state(1)?;
             let mut previous = None;
-            let mut stop = limit;
-            for i in 0..limit {
+            let mut eos = EosPolicy::new(chunk.frames_after_eos);
+            let mut fade = FadeIn::new(24000);
+            for _ in 0..chunk.frame_budget {
                 let input = previous
                     .as_ref()
                     .map_or(StepInput::Bos { batch: 1 }, StepInput::Latent);
-                let (latent, eos) = self.model.generate_step(&mut state, input, &mut rng)?;
-                if eos {
-                    stop = stop.min(i + tail + 2);
+                let (latent, logit) = self
+                    .model
+                    .generate_step_parts(&mut state, input, &mut rng)?;
+                let decoded = self.model.decode_latent(&latent, &mut mimi)?;
+                let (mut samples, value) = read_frame(decoded, logit)?;
+                if phonon {
+                    fade.apply(&mut samples);
                 }
-                if i >= stop {
+                emit(samples)?;
+                if eos.should_stop(self.model.eos_from_logit(&[value])) {
                     break;
                 }
-                emit(self.model.decode_latent(&latent, &mut mimi)?.to_vec()?)?;
                 previous = Some(latent);
             }
         }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn combined_frame_keeps_stop_signal_out_of_audio() -> Result<()> {
+        let samples = vec![0.0, -0.25, 0.75, -0.5];
+        let pcm = Tensor::from_vec(samples.clone(), (1, 1, 4), &xn::CPU)?;
+        let end = Tensor::from_vec(vec![5.0], (1, 1), &xn::CPU)?;
+        assert_eq!(
+            combined_readback(pcm.clone(), end.clone())?,
+            (samples.clone(), 5.0)
+        );
+        assert_eq!(read_frame(pcm.clone(), end)?, (samples, 5.0));
+        assert!(read_frame(pcm, Tensor::zeros((2,), &xn::CPU)?).is_err());
         Ok(())
     }
 }

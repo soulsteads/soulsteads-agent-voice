@@ -1,4 +1,5 @@
 # Linux with a Vulkan driver. Build with --features webgpu.
-# Pocket TTS and Nemotron use the native wgpu adapter. Phonon stays on CPU.
+# Phonon, Pocket TTS and Nemotron use the native wgpu adapter.
 audio_device = "webgpu"
+packed_q8 = true
 candle_device = "cpu"
