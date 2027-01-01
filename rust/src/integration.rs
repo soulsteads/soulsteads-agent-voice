@@ -486,16 +486,57 @@ async fn vad_is_configurable_per_request_and_per_connection() -> Result<()> {
     Ok(())
 }
 
+fn streaming_test_service(gpu_models: &[&str], cpu_fixtures: &[&str]) -> Result<Arc<Service>> {
+    use crate::AudioDevice;
+    let mut config = Config::default();
+    if let Some(dir) = std::env::var_os("VOICE_TEST_MODEL_DIR") {
+        config.model_dir = dir.into();
+    }
+    let requested = match std::env::var("VOICE_TEST_AUDIO_DEVICE") {
+        Ok(value) => match value.as_str() {
+            "vulkan" => Some(AudioDevice::Vulkan),
+            "cuda" => Some(AudioDevice::Cuda),
+            _ => anyhow::bail!("VOICE_TEST_AUDIO_DEVICE must be vulkan or cuda"),
+        },
+        Err(std::env::VarError::NotPresent) => None,
+        Err(err) => return Err(err.into()),
+    };
+    if let Some(device) = requested {
+        let report = crate::hardware::report(true);
+        let probe = report["audio_device"]
+            .as_array()
+            .and_then(|devices| devices.iter().find(|row| row["device"] == json!(device)))
+            .map(|row| &row["probe"])
+            .expect("Requested audio device missing from probe report");
+        assert_eq!(probe["ok"], true, "{device:?}: {probe}");
+        assert_eq!(probe["software"], false, "{device:?}: {probe}");
+        config.audio_device = device;
+    }
+    let app = Arc::new(Service::new(config)?);
+    if let Some(device) = requested {
+        let prefix = if cfg!(feature = "onnx") { "rust-" } else { "" };
+        for model in gpu_models.iter().chain(cpu_fixtures) {
+            let entry = &app.models[&format!("{prefix}{model}")];
+            assert!(app.installed(entry), "Stage the {model} test fixture first");
+            if gpu_models.contains(model) {
+                assert_eq!(
+                    entry.compute_device(&app.config),
+                    Some(json!(device)),
+                    "{model}"
+                );
+            }
+        }
+        eprintln!("Streaming test uses {device:?} for {gpu_models:?}");
+    }
+    Ok(app)
+}
+
 #[tokio::test]
 #[ignore = "requires the Nemotron streaming and Piper Rust presets"]
 async fn nemotron_stream_matches_upload_with_fragmented_pcm() -> Result<()> {
     use futures_util::{SinkExt, StreamExt};
     use tokio_tungstenite::{connect_async, tungstenite::Message};
-    let mut config = Config::default();
-    if let Some(dir) = std::env::var_os("VOICE_TEST_MODEL_DIR") {
-        config.model_dir = dir.into();
-    }
-    let app = Arc::new(Service::new(config)?);
+    let app = streaming_test_service(&["nemotron-3.5-asr-streaming-0.6b"], &["piper"])?;
     let base = listen(api(app.clone())).await?;
     let prefix = if cfg!(feature = "onnx") { "rust-" } else { "" };
     let model = format!("{prefix}nemotron-3.5-asr-streaming-0.6b");
@@ -590,24 +631,26 @@ async fn nemotron_stream_matches_upload_with_fragmented_pcm() -> Result<()> {
 #[ignore = "requires Rust Phonon, Pocket TTS and Whisper Tiny English weights"]
 async fn streaming_speech_round_trip() -> Result<()> {
     let prefix = if cfg!(feature = "onnx") { "rust-" } else { "" };
-    let mut config = Config::default();
-    if let Some(dir) = std::env::var_os("VOICE_TEST_MODEL_DIR") {
-        config.model_dir = dir.into();
-    }
-    let app = Arc::new(Service::new(config)?);
+    let app = streaming_test_service(&["phonon-31m-en", "pocket-tts"], &["whisper-tiny.en"])?;
     let base = listen(api(app.clone())).await?;
     for (model, voice, format) in [
         ("phonon-31m-en", "default", "pcm"),
         ("pocket-tts", "alba", "pcm"),
         ("pocket-tts", "marius", "wav"),
     ] {
+        let started = std::time::Instant::now();
         let mut response=app.http.post(format!("{base}/v1/audio/speech"))
             .json(&json!({"input":"The sky is blue and the sun is shining today.", "model":format!("{prefix}{model}"),"voice":voice,"response_format":format}))
             .send().await?.error_for_status()?;
         let wav = if format == "pcm" {
             assert_eq!(response.headers()["content-type"], "audio/pcm");
             let first = response.chunk().await?.unwrap();
+            let first_ms = started.elapsed().as_millis();
             let rest = response.bytes().await?;
+            eprintln!(
+                "{model} {voice} first PCM: {first_ms} ms; total: {} ms",
+                started.elapsed().as_millis()
+            );
             assert!(!first.is_empty() && !rest.is_empty());
             let bytes = [first, rest].concat();
             assert_eq!(bytes.len() % 2, 0);

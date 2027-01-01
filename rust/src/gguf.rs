@@ -2,7 +2,10 @@
 //! layouts before registering operator-provided files as local presets.
 use crate::{AudioDevice, Bundle, Config};
 use anyhow::{Context, Result, bail, ensure};
-use candle_core::quantized::{GgmlDType, gguf_file::Content};
+use candle_core::quantized::{
+    GgmlDType,
+    gguf_file::{Content, TensorInfo},
+};
 use indexmap::IndexMap;
 use serde::Deserialize;
 use std::{
@@ -76,9 +79,24 @@ pub struct Layout {
     pub family: &'static str,
     pub dtype: GgmlDType,
     pub bytes: u64,
+    nemotron_has_q8_projections: bool,
+}
+
+pub fn is_nemotron_q8_projection(key: &str, info: &TensorInfo) -> bool {
+    info.ggml_dtype == GgmlDType::Q8_0
+        && info.shape.rank() == 2
+        && key.ends_with(".weight")
+        && key != "decoder.prediction.embed.weight"
 }
 
 impl Layout {
+    pub fn packed_q8(&self, enabled: bool) -> bool {
+        match self.family {
+            "rust-nemotron" => enabled && self.nemotron_has_q8_projections,
+            _ => self.pocket_packed_q8(enabled),
+        }
+    }
+
     pub fn pocket_packed_q8(&self, enabled: bool) -> bool {
         enabled && self.family == "rust-pocket" && self.dtype == GgmlDType::Q8_0
     }
@@ -134,6 +152,7 @@ impl Layout {
                 family,
                 dtype: layer.ggml_dtype,
                 bytes,
+                nemotron_has_q8_projections: false,
             };
             return Ok((layout, contents));
         }
@@ -147,6 +166,9 @@ impl Layout {
                 family: "rust-nemotron",
                 dtype: layer.ggml_dtype,
                 bytes,
+                nemotron_has_q8_projections: t
+                    .iter()
+                    .any(|(key, info)| is_nemotron_q8_projection(key, info)),
             };
             return Ok((layout, contents));
         }

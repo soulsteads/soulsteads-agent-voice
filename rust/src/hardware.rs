@@ -222,12 +222,15 @@ fn q8_sizes(path: &std::path::Path) -> Result<Value> {
     let mut count = 0;
     let mut elements = 0u64;
     for (key, info) in gg.tensor_infos {
-        if info.ggml_dtype == GgmlDType::Q8_0
-            && info.shape.rank() == 2
-            && key.ends_with(".weight")
-            && key != "decoder.prediction.embed.weight"
-            && (layout.family == "rust-nemotron" || key.starts_with("flow_lm.transformer.layers."))
-        {
+        let packed_projection = if layout.family == "rust-nemotron" {
+            crate::gguf::is_nemotron_q8_projection(&key, &info)
+        } else {
+            info.ggml_dtype == GgmlDType::Q8_0
+                && info.shape.rank() == 2
+                && key.ends_with(".weight")
+                && key.starts_with("flow_lm.transformer.layers.")
+        };
+        if packed_projection {
             count += 1;
             elements = elements
                 .checked_add(info.shape.elem_count() as u64)
@@ -332,6 +335,62 @@ mod tests {
         let app = crate::Service::new(pocket_config(dir.path(), "auto")?)?;
         assert_eq!(app.models["dense"].device, AudioDevice::Vulkan);
         assert_eq!(app.models["packed"].device, AudioDevice::Cpu);
+        let app = crate::Service::new(nemotron_config(dir.path(), "auto")?)?;
+        assert_eq!(app.models["dense"].device, AudioDevice::Vulkan);
+        assert_eq!(app.models["mixed"].device, AudioDevice::Cpu);
+        assert_eq!(app.models["expanded"].device, AudioDevice::Vulkan);
+        Ok(())
+    }
+
+    fn nemotron_config(dir: &std::path::Path, device: &str) -> Result<crate::Config> {
+        use candle_core::quantized::{GgmlDType, QTensor, gguf_file};
+        let w = Tensor::from_vec(vec![1f32; 64], (2, 32), &Device::Cpu)?;
+        let dense = QTensor::quantize(&w, GgmlDType::F32)?;
+        let packed = QTensor::quantize(&w, GgmlDType::Q8_0)?;
+        let tokens = gguf_file::Value::Array(vec![]);
+        let mut config = format!(
+            "audio_device = '{device}'\nmodel_dir = '{}'\n",
+            dir.display()
+        );
+        for (name, matrix) in [("dense", &dense), ("mixed", &packed)] {
+            let path = dir.join(format!("nemotron-{name}.gguf"));
+            gguf_file::write(
+                &mut std::fs::File::create(&path)?,
+                &[
+                    ("asr.rnnt.prompt_dictionary", &tokens),
+                    ("asr.tokenizer.vocab", &tokens),
+                ],
+                &[
+                    ("encoder.layers.0.feed_forward1.linear1.weight", &dense),
+                    ("encoder.layers.23.feed_forward1.linear1.weight", matrix),
+                    ("decoder.prediction.embed.weight", &packed),
+                    ("test.bias", &packed),
+                ],
+            )?;
+            config.push_str(&format!("[gguf.{name}]\npath = '{}'\n", path.display()));
+            if name == "mixed" {
+                config.push_str(&format!(
+                    "[gguf.expanded]\npath = '{}'\npacked_q8 = false\n",
+                    path.display()
+                ));
+            }
+        }
+        Ok(toml::from_str(&config)?)
+    }
+
+    #[test]
+    fn nemotron_packing_depends_on_projection_tensors() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let app = crate::Service::new(nemotron_config(dir.path(), "cpu")?)?;
+        let rows = &inventory(&app, false)["gguf"];
+        for (name, packed, matrices) in [
+            ("dense", false, 0),
+            ("mixed", true, 1),
+            ("expanded", false, 1),
+        ] {
+            assert_eq!(rows[name]["packed_q8"], packed, "{name}");
+            assert_eq!(rows[name]["q8_0"]["matrices"], matrices, "{name}");
+        }
         Ok(())
     }
 

@@ -303,7 +303,7 @@ By default, Nemotron and Pocket TTS keep eligible Q8_0 linear layers packed on C
 
 On CUDA, Vulkan and WebGPU, Nemotron groups each feed-forward pair with its biases and SiLU activation. The query, key and value projections share an input upload and return together. For a layer with both feed-forward pairs and all three attention projections eligible, these seven projections take three host round trips. Mixed-precision groups retain independent projections when packing is enabled. CUDA also splits long Q8_0 position projections into tiles of up to 16 rows on the device to avoid an FP32 copy of the weight.
 
-Use `packed_q8 = false` at the top of the TOML or within a Nemotron or Pocket `[gguf.name]` section to expand those matrices to FP32. A per-model setting overrides the global default. Packed weights reduce memory use. Dense weights can be faster on CPUs without optimized integer kernels. Compare warm requests on your device before choosing a configuration. Differences in arithmetic can change the transcript or generated audio.
+Use `packed_q8 = false` at the top of the TOML or within a Nemotron or Pocket `[gguf.name]` section to expand those matrices to FP32. A per-model setting overrides the global default. Registered Nemotron checkpoints use the packed backend only if at least one projection is Q8_0; dense projections in a mixed checkpoint stay dense. Restart after replacing a registered checkpoint with a different precision layout so device selection uses the new weights. Packed weights reduce memory use. Dense weights can be faster on CPUs without optimized integer kernels. Compare warm requests on your device before choosing a configuration. Differences in arithmetic can change the transcript or generated audio.
 
 ```toml
 audio_device = "auto"
@@ -541,6 +541,16 @@ cargo test --release --locked --features metal candle_metal_round_trip -- --igno
 cargo test --locked --features vulkan vulkan_projection -- --ignored
 cargo test --locked --features audio-cuda cuda_projection -- --ignored
 ```
+
+To require hardware in the two streaming tests, preinstall Nemotron, Piper, Whisper Tiny English, Phonon and Pocket TTS in `VOICE_TEST_MODEL_DIR`, then run:
+
+```sh
+VOICE_TEST_AUDIO_DEVICE=vulkan cargo test --release --locked --features vulkan \
+  --bin soulsteads-voice -- --ignored --nocapture --test-threads=1 \
+  nemotron_stream_matches streaming_speech_round_trip
+```
+
+For NVIDIA, use `VOICE_TEST_AUDIO_DEVICE=cuda` and `--features audio-cuda` (see the DGX Spark build flags above). Nemotron runs fragmented PCM transcription over a loopback WebSocket; Phonon and Pocket TTS stream PCM and report time to first audio on the client. Piper generates the ASR fixture and Whisper checks the synthesized speech on CPU. These tests do not use a physical microphone.
 
 The Rust tests use temporary model directories, generated audio and loopback fixtures. To benchmark installed models, run `cargo run --release --locked --example compare -- --runs 5`. Supply multiple base URLs via `--urls` for a comparison. The workspace patch in `rust/tokenizer-regex` adapts the two regex methods used by tokenizers to fancy-regex. This avoids pulling a C implementation through additive dependency features. Run `cargo tree --locked --edges normal,build` to inspect the default graph.
 

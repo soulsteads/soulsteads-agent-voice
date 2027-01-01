@@ -298,10 +298,11 @@ impl Service {
             }
             let spec = config.gguf.get(&name);
             let packing_enabled = spec.and_then(|s| s.packed_q8).unwrap_or(config.packed_q8);
-            let packed_q8 = b.family == "rust-nemotron" && packing_enabled
-                || layouts
-                    .get(&name)
-                    .is_some_and(|layout| layout.pocket_packed_q8(packing_enabled));
+            let packed_q8 = match layouts.get(&name) {
+                Some(layout) => layout.packed_q8(packing_enabled),
+                // The built-in Nemotron preset pins a Q8 checkpoint that may not be installed yet.
+                None => b.family == "rust-nemotron" && packing_enabled,
+            };
             let device = selector.resolve(
                 config
                     .audio_device
