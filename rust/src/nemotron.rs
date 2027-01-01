@@ -121,10 +121,11 @@ impl Engine {
         device: crate::accelerator::AudioDevice,
         packed_q8: bool,
     ) -> Result<Self> {
-        let hardware = device.open()?.for_weights(packed_q8)?;
         let mut file = crate::gguf::Reader::open(path)?;
         let (layout, gg) = crate::gguf::Layout::read(&mut file)?;
         ensure!(layout.family == "rust-nemotron", "Expected Nemotron GGUF");
+        let packed_q8 = layout.packed_q8(packed_q8);
+        let hardware = device.open()?.for_weights(packed_q8)?;
         file.rewind()?;
         let checkpoint = hardware.checkpoint(packed_q8, file)?;
         let strings = |name: &str| -> Result<Vec<String>> {
@@ -185,7 +186,9 @@ impl Engine {
                 && name != "decoder.prediction.embed"
             {
                 let matrix = match info.shape.dims() {
-                    &[rows, cols] if info.ggml_dtype == GgmlDType::Q8_0 && packed_q8 => {
+                    &[rows, cols]
+                        if packed_q8 && crate::gguf::is_nemotron_q8_projection(key, info) =>
+                    {
                         checkpoint.q8(key.trim_end_matches(".weight"), rows, cols)?
                     }
                     _ => hardware.upload(candle_core::Tensor::from_vec(
