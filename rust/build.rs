@@ -1,4 +1,9 @@
 fn main() {
+    #[cfg(feature = "audio-cuda")]
+    bindgen_cuda::Builder::default()
+        .kernel_paths(vec!["src/accelerator/q4k.cu"])
+        .build_ptx()
+        .expect("compile Q4_K CUDA kernel");
     // sherpa-onnx-sys copies shared libraries beside the binary. Cargo does
     // not propagate its linker arguments from the dependency to this target.
     if cfg!(feature = "shared") || cfg!(all(feature = "livekit", feature = "onnx")) {

@@ -1,4 +1,4 @@
-//! Convert the installed English Pocket TTS weights to a local Q8_0 GGUF.
+//! Convert the installed English Pocket TTS weights to a local Q8_0 or Q4_K GGUF.
 //! The tokenizer and voice presets remain next to the converted file.
 use anyhow::{Result, ensure};
 use candle_core::{
@@ -6,21 +6,37 @@ use candle_core::{
     quantized::{GgmlDType, QTensor, gguf_file},
     safetensors,
 };
-use clap::Parser;
+use clap::{Parser, ValueEnum};
 use std::{
     io::{BufWriter, Write},
     path::PathBuf,
 };
 
+#[derive(Clone, Copy, ValueEnum)]
+enum Quant {
+    Q8,
+    Q4k,
+}
+
 #[derive(Parser)]
 struct Args {
     /// Directory containing the original model.safetensors and preset voices
     directory: PathBuf,
+    /// Quantization for the flow transformer projections
+    #[arg(long, value_enum, default_value = "q8")]
+    quant: Quant,
 }
 
 fn main() -> Result<()> {
-    let root = Args::parse().directory;
-    let dest = root.join("pocket-tts.q8.gguf");
+    let Args {
+        directory: root,
+        quant,
+    } = Args::parse();
+    let (filename, projection) = match quant {
+        Quant::Q8 => ("pocket-tts.q8.gguf", GgmlDType::Q8_0),
+        Quant::Q4k => ("pocket-tts.q4k.gguf", GgmlDType::Q4K),
+    };
+    let dest = root.join(filename);
     ensure!(!dest.exists(), "Output already exists");
     let weights = safetensors::load(root.join("model.safetensors"), &Device::Cpu)?;
     ensure!(
@@ -37,7 +53,7 @@ fn main() -> Result<()> {
             && tensor.rank() == 2
             && name.ends_with(".weight")
         {
-            GgmlDType::Q8_0
+            projection
         } else {
             GgmlDType::BF16
         };

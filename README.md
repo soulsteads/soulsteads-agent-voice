@@ -284,15 +284,15 @@ Register trusted files at startup using [examples/gguf.toml](examples/gguf.toml)
 | Checkpoint layout | Companion files | Device behavior |
 | --- | --- | --- |
 | NVIDIA Nemotron 3.5 ASR Streaming 0.6B Q8_0 | Self-contained GGUF with embedded RNN-T vocabulary and prompts | Q8_0 matrix projections on supported devices. CUDA, Vulkan and WebGPU also run attention and keep its per-stream key/value cache on the device. |
-| Gradium Phonon 31M English Q8_0 or Q4_K | `config.json`, `tokenizer.json`, `default-voice.safetensors` | CPU keeps Q8_0 and Q4_K projections packed. CUDA, Vulkan, WebGPU and Metal run Q8_0 projections and expand Q4_K at load time. |
-| Kyutai Pocket TTS English, six-layer flow LM | `tokenizer.json`, `alba.safetensors`, `marius.safetensors` | Q8_0 flow transformer projections on supported devices. Voice caches use FP32. |
+| Gradium Phonon 31M English Q8_0 or Q4_K | `config.json`, `tokenizer.json`, `default-voice.safetensors` | CPU and CUDA keep Q8_0 and Q4_K projections packed. Vulkan, WebGPU and Metal run Q8_0 projections and expand Q4_K at load time. |
+| Kyutai Pocket TTS English, six-layer flow LM | `tokenizer.json`, `alba.safetensors`, `marius.safetensors` | Packed Q8_0 on all supported devices and packed Q4_K on CPU and CUDA. Voice caches use FP32. |
 
 GGUF describes the container. The engine still needs matching tensor names, shapes, tokenization and model architecture. Startup rejects unknown layouts, incomplete tensor data and missing companion files. Use verified files from a trusted source. Local registrations bypass the catalog downloader and its checksum verification.
 
-To create a Pocket GGUF from the installed English bundle, run this Rust example. It quantizes the flow transformer matrices to Q8_0, preserves the original files and writes `pocket-tts.q8.gguf` alongside them. Adjust the directory if you changed `model_dir`.
+To create a Pocket GGUF from the installed English bundle, run this Rust example. The default writes `pocket-tts.q8.gguf`. Use `--quant q4k` for `pocket-tts.q4k.gguf`. Both forms quantize only the flow transformer projections and preserve the original files. Adjust the directory if you changed `model_dir`.
 
 ```sh
-cargo run --release --locked --example pocket_gguf -- "$HOME/.cache/agent-voice/rust-pocket-tts"
+cargo run --release --locked --example pocket_gguf -- "$HOME/.cache/agent-voice/rust-pocket-tts" --quant q4k
 ```
 
 Register the resulting path under `[gguf.pocket-local]` in your TOML. Use `soulsteads-voice --config voice.toml catalog` to check registration. The built-in `pocket-tts` ID continues to use its original Safetensors weights.
@@ -301,7 +301,9 @@ Register the resulting path under `[gguf.pocket-local]` in your TOML. Use `souls
 
 By default, Nemotron, Phonon and Pocket TTS keep eligible Q8_0 linear layers packed on CPU, CUDA, Vulkan, Metal and WebGPU. Nemotron still computes audio features, maintains the convolution and prediction histories and searches the RNN-T vocabulary on CPU. The speech codecs and voice caches remain in floating point.
 
-Phonon and Pocket TTS use packed GGUF weights when all flow transformer projections are Q8_0. A mixed flow transformer runs in floating point to preserve dense weights. For Phonon Q8 on Vulkan and Metal, Phonon on WebGPU, and Pocket on all GPU backends, Voice caches the speaker prefix, processes the text and first generation token together and reads each PCM frame and its stop signal in a single transfer. CUDA and Metal split long packed Pocket prompts into groups of at most 16 rows to avoid temporarily expanding weights. The same limit applies to Phonon Q8 on Metal. Phonon on CUDA keeps the ptts BF16 engine and its separate codec stream.
+Phonon and Pocket TTS use packed GGUF weights when all flow transformer projections share a supported quantization and each row holds whole blocks. A mixed flow transformer runs in floating point to preserve dense weights. For packed Phonon Q4_K on CUDA, Phonon Q8 on Vulkan and Metal, Phonon on WebGPU, and Pocket on all GPU backends, Voice caches the speaker prefix, processes the text and first generation token together and reads each PCM frame and its stop signal in a single transfer. CUDA and Metal split long Q8_0 Pocket prompts into groups of at most 16 rows to avoid temporarily expanding weights. The same limit applies to Phonon Q8 on Metal. Phonon Q8 on CUDA keeps the ptts BF16 engine and its separate codec stream.
+
+The Rust `audio-cuda` backend compiles a Q4_K device kernel with `nvcc`. It uploads each 144-byte GGUF block unchanged and decodes its 256 weights during multiplication. The kernel handles a single audio step or up to four prompt rows per warp. Activations stay in FP32 on the same CUDA stream. The 24 projection matrices occupy 10.125 MiB for Phonon and 40.5 MiB for English Pocket TTS, compared with 72 MiB and 288 MiB in FP32. These figures cover only the projection weights.
 
 On CUDA, Vulkan and WebGPU, each eligible Nemotron layer uploads the normalized attention input once. The device computes queries, keys, values, relative-position scores, softmax and the output projection. Only the projected output returns to the host. Each feed-forward pair also runs on the device with its biases and SiLU activation. CUDA and Metal split long Q8_0 position projections into tiles of up to 16 rows to avoid an FP32 copy of the weight.
 
@@ -309,11 +311,12 @@ With packing enabled, device attention requires Q8_0 query, key, value, position
 
 Each stream has an independent key/value cache. Attention sees the previous 56 frames and up to four new frames. Each GPU layer reserves 72 rows so it can append several chunks before moving the retained history. Across 24 layers this uses **13.5 MiB per stream** in FP32. The `hardware` command reports the planned layer count and buffer size under `gguf.<model>.attention.gpu_layers` and `gpu_kv_bytes_per_stream`. The estimate excludes temporary tensors, allocator overhead and shared weights.
 
-Use `packed_q8 = false` at the top of the TOML or within a Nemotron, Phonon or Pocket `[gguf.name]` section to use dense projections. This option has no effect on Q4_K. A per-model setting overrides the global default. Registered Nemotron checkpoints use the packed backend only if at least one projection is Q8_0. Dense projections in a mixed Nemotron checkpoint stay dense. Restart after replacing a registered checkpoint with a different precision layout so device selection uses the new weights. Packed weights reduce memory use. Dense weights can be faster on CPUs without optimized integer kernels. Compare warm requests on your device before choosing a configuration. Differences in arithmetic can change the transcript or generated audio.
+Use `packed_q8 = false` at the top of the TOML or within a Nemotron, Phonon or Pocket `[gguf.name]` section to use dense projections. The independent `packed_q4k` setting also defaults to true. Set it to false globally or per registered voice to expand Q4_K weights during loading. A per-model setting overrides the global default. Registered Nemotron checkpoints use the packed backend only if at least one projection is Q8_0. Dense projections in a mixed Nemotron checkpoint stay dense. Restart after replacing a registered checkpoint with a different precision layout so device selection uses the new weights. Packed weights reduce memory use. Dense weights can be faster on CPUs without optimized integer kernels. Compare warm requests on your device before choosing a configuration. Differences in arithmetic can change the transcript or generated audio.
 
 ```toml
 audio_device = "auto"
 packed_q8 = true
+packed_q4k = true
 
 [gguf.meeting]
 path = "/models/nemotron/nemotron-3.5-asr-streaming-0.6b.q8_0.gguf"
@@ -324,11 +327,11 @@ device = "cpu"
 packed_q8 = false
 ```
 
-Enable the optional `gguf-mmap` Cargo feature to map Nemotron and Pocket GGUF files during loading. The WebGPU and packed Vulkan and Metal paths also map Phonon GGUF files. The loader takes a shared file lock and reads through a private, read-only mapping. It uses buffered reads if mapping fails. A lock conflict fails the load. The mapping is released once the backend has loaded its own weights. The default build uses buffered reads.
+Enable the optional `gguf-mmap` Cargo feature to map Nemotron and Pocket GGUF files during loading. WebGPU, packed Vulkan and Metal, and packed CUDA Q4_K also map Phonon GGUF files. The loader takes a shared file lock and reads through a private, read-only mapping. It uses buffered reads if mapping fails. A lock conflict fails the load. The mapping is released once the backend has loaded its own weights. The default build uses buffered reads.
 
 **Use mapping only with immutable checkpoints.** File locks are advisory. Replace a file by renaming a completed new file into place. Never truncate or modify a mapped file in place. Unload the model to pick up a replacement.
 
-Run `soulsteads-voice --config voice.toml hardware --probe` to see installed GGUF models, selected devices and the sizes of Q8_0 projection data on disk and in FP32. These figures exclude other tensors, caches, device-specific packing overhead and workspaces. The Models detail view, `/api/library` and `/v1/models` report the packed Q8 policy for eligible GGUF models.
+Run `soulsteads-voice --config voice.toml hardware --probe` to see installed GGUF models, selected devices and the sizes of Q8_0 and Q4_K projection data on disk and in FP32. These figures exclude other tensors, caches, device-specific packing overhead and workspaces. The Models detail view, `/api/library` and `/v1/models` report the effective packing policy for eligible GGUF models. The JSON fields are `packed_q8` and `packed_q4k`.
 
 ### Native acceleration on Linux and macOS
 
@@ -356,7 +359,7 @@ target/release/soulsteads-voice hardware --probe
 target/release/soulsteads-voice --config examples/metal.toml serve
 ```
 
-Run `soulsteads-voice hardware` for a JSON list of compiled backends. Adding `--probe` initializes each compiled backend and checks matrix multiplication. Audio backends with packed Q8_0 also execute a tiny in-memory GGUF at three batch sizes. See `probe.ok` for the result. Check the adapter name for software drivers such as llvmpipe. Probing requires no model downloads. Run a speech round trip to check model memory requirements and kernels.
+Run `soulsteads-voice hardware` for a JSON list of compiled backends. Adding `--probe` initializes each compiled backend and checks matrix multiplication. Audio backends with packed Q8_0 also execute a tiny in-memory GGUF at three batch sizes. See `probe.ok` for the result. CPU and CUDA report a separate `q4k_probe.ok` after comparing 1, 4 and 17 rows against a CPU reference. Automatic device selection checks the precision requested by each model. Check the adapter name for software drivers such as llvmpipe. Probing requires no model downloads. Run a speech round trip to check model memory requirements and kernels.
 
 A `device` inside a `[gguf.name]` section overrides `audio_device`. The `webgpu` device supports Phonon Q8_0 and Q4_K, including explicit overrides for registered checkpoints. Set `XN_WEBGPU_DEVICE` to select a raw adapter index. The model library and `GET /v1/models` show the effective backend. Drivers initialize on model load, automatic selection or explicit probe.
 
@@ -549,6 +552,10 @@ cargo test --locked --features metal metal_projection -- --ignored
 cargo test --release --locked --features metal candle_metal_round_trip -- --ignored
 cargo test --locked --features vulkan vulkan_projection -- --ignored
 cargo test --locked --features audio-cuda cuda_projection -- --ignored
+cargo test --locked --features audio-cuda cuda_q4k_projection -- --ignored
+# With Phonon Q4_K, converted Pocket Q4_K and Whisper Tiny English installed
+VOICE_TEST_AUDIO_DEVICE=cuda cargo test --release --locked --features audio-cuda \
+  --bin soulsteads-voice streaming_speech_q4k -- --ignored --nocapture
 ```
 
 To require hardware in the two streaming tests, preinstall Nemotron, Piper, Whisper Tiny English, Phonon and Pocket TTS in `VOICE_TEST_MODEL_DIR`, then run:

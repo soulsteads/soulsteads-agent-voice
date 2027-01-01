@@ -15,7 +15,7 @@ shared = ["onnx", "sherpa-onnx/shared"]
 candle-tts = ["dep:any-tts", "voice-metal?/tts"]
 neutts = ["dep:neutts-mini-1"]
 cuda = ["shared", "ort/cuda"]
-audio-cuda = ["ptts/cuda"]
+audio-cuda = ["ptts/cuda", "dep:cudarc", "dep:bindgen_cuda"]
 candle-cuda = ["candle-core/cuda", "candle-nn/cuda", "any-tts?/cuda"]
 vulkan = ["ptts/vulkan", "xn/webgpu"]
 webgpu = ["xn/webgpu"]
@@ -23,7 +23,11 @@ metal = ["dep:voice-metal"]
 coreml = ["shared", "ort/coreml"]
 livekit = ["sherpa-onnx?/shared", "dep:livekit"]
 
+[build-dependencies]
+bindgen_cuda = { version = "0.1.6", optional = true }
+
 [dependencies]
+cudarc = { version = "0.19.9", optional = true, default-features = false, features = ["driver", "nvrtc"] }
 any-tts = { version = "=0.2.0", optional = true, default-features = false, features = ["qwen3-tts", "omnivoice", "vibevoice", "voxtral"] }
 anyhow = "1"
 axum = { version = "0.8", features = ["multipart", "ws"] }

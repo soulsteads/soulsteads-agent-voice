@@ -1,5 +1,7 @@
 //! Native Rust audio devices are independent of Sherpa's ONNX provider.
 pub mod attention;
+#[cfg(feature = "audio-cuda")]
+pub mod q4k;
 #[cfg(any(
     test,
     feature = "audio-cuda",

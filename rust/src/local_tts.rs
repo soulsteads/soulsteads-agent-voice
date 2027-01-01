@@ -1,5 +1,5 @@
 //! Native speech engines. Both yield mono 24 kHz frames and stop on a failed send.
-use crate::{AudioDevice, accelerator::Hardware};
+use crate::{AudioDevice, accelerator::Hardware, gguf::Packing};
 use anyhow::{Context, Result, ensure};
 use ptts::{
     checkpoint::{Checkpoint, ResolveOptions},
@@ -40,27 +40,27 @@ pub fn voices<'a>(family: &str, _config: &'a crate::Config) -> Option<Vec<&'a st
 pub fn phonon(
     path: &Path,
     device: AudioDevice,
-    packed_q8: bool,
+    packing: Packing,
 ) -> Result<Box<dyn StreamingVoice>> {
-    use candle_core::quantized::GgmlDType;
     let root = path.parent().context("Missing Phonon directory")?;
     let mut file = crate::gguf::Reader::open(path)?;
     let (layout, _) = crate::gguf::Layout::read(&mut file)?;
     ensure!(layout.family == "rust-phonon", "Expected Phonon GGUF");
-    let packed = layout.packed_q8(packed_q8);
+    let packed = packing.for_flow(&layout);
     // ptts's high-level builder has no WebGPU backend or packed Metal/Vulkan
     // variants. Use the same generic flow LM and codec as Pocket for those.
     if device == AudioDevice::Webgpu
-        || (packed && matches!(device, AudioDevice::Vulkan | AudioDevice::Metal))
+        || (packed == Packing::Q4K && device == AudioDevice::Cuda)
+        || (packed == Packing::Q8 && matches!(device, AudioDevice::Vulkan | AudioDevice::Metal))
     {
         file.rewind()?;
         return load_flow(path, device, packed, Some(file), Family::Phonon);
     }
     drop(file);
-    let quant = match (layout.projection_quant, device) {
-        (Some(GgmlDType::Q8_0), _) if packed => Quant::Q80,
-        (Some(GgmlDType::Q4K), AudioDevice::Cpu) => Quant::Q4k,
-        _ => Quant::F32,
+    let quant = match packed {
+        Packing::Q8 => Quant::Q80,
+        Packing::Q4K => Quant::Q4k,
+        Packing::Dense => Quant::F32,
     };
     let backend = match device {
         AudioDevice::Auto => anyhow::bail!("Unresolved audio device"),
@@ -185,16 +185,16 @@ struct FlowModel<Q: BackendQ<T = f32>> {
 pub fn pocket(
     path: &Path,
     device: AudioDevice,
-    packed_q8: bool,
+    packing: Packing,
 ) -> Result<Box<dyn StreamingVoice>> {
     let mut gguf_reader = None;
-    let mut packed = false;
+    let mut packed = Packing::Dense;
     if path.extension().is_some_and(|s| s == "gguf") {
         let mut file = crate::gguf::Reader::open(path)?;
         let (layout, _) = crate::gguf::Layout::read(&mut file)?;
         ensure!(layout.family == "rust-pocket", "Expected Pocket GGUF");
         file.rewind()?;
-        packed = layout.packed_q8(packed_q8);
+        packed = packing.for_flow(&layout);
         gguf_reader = Some(file);
     }
     load_flow(path, device, packed, gguf_reader, Family::Pocket)
@@ -203,12 +203,19 @@ pub fn pocket(
 fn load_flow(
     path: &Path,
     device: AudioDevice,
-    packed: bool,
+    packed: Packing,
     gguf_reader: Option<crate::gguf::Reader>,
     family: Family,
 ) -> Result<Box<dyn StreamingVoice>> {
-    match device.open()?.for_weights(packed)? {
-        Hardware::Cpu if packed => {
+    match device.open()?.for_weights(packed == Packing::Q8)? {
+        Hardware::Cpu if packed == Packing::Q4K => {
+            FlowModel::<xn::quantized::Q4kF32>::load(path, &xn::CPU, gguf_reader, family)
+        }
+        #[cfg(feature = "audio-cuda")]
+        Hardware::Cuda(d) if packed == Packing::Q4K => {
+            FlowModel::<crate::accelerator::q4k::Q4K>::load(path, &d, gguf_reader, family)
+        }
+        Hardware::Cpu if packed == Packing::Q8 => {
             FlowModel::<xn::quantized::Q80F32>::load(path, &xn::CPU, gguf_reader, family)
         }
         Hardware::Cpu => {
@@ -219,28 +226,27 @@ fn load_flow(
             FlowModel::<Unquantized<f32, _>>::load(path, &d, gguf_reader, family)
         }
         #[cfg(feature = "audio-cuda")]
-        Hardware::Cuda(d) if packed => FlowModel::<
+        Hardware::Cuda(d) if packed == Packing::Q8 => FlowModel::<
             crate::accelerator::tiled::TiledQ8<xn::cuda_backend::q8::Q8<f32>>,
         >::load(path, &d, gguf_reader, family),
         #[cfg(feature = "audio-cuda")]
         Hardware::Cuda(d) => FlowModel::<Unquantized<f32, _>>::load(path, &d, gguf_reader, family),
         #[cfg(any(feature = "webgpu", feature = "vulkan"))]
-        Hardware::Webgpu(d) if packed => {
-            FlowModel::<xn::webgpu_backend::quantization::Q8F32>::load(
-                path,
-                &d,
-                gguf_reader,
-                family,
-            )
-        }
+        Hardware::Webgpu(d) if packed == Packing::Q8 => FlowModel::<
+            xn::webgpu_backend::quantization::Q8F32,
+        >::load(
+            path, &d, gguf_reader, family
+        ),
         #[cfg(any(feature = "webgpu", feature = "vulkan"))]
         Hardware::Webgpu(d) => {
             FlowModel::<Unquantized<f32, _>>::load(path, &d, gguf_reader, family)
         }
         #[cfg(all(feature = "metal", target_os = "macos"))]
-        Hardware::Metal(d) if packed => FlowModel::<
+        Hardware::Metal(d) if packed == Packing::Q8 => FlowModel::<
             crate::accelerator::tiled::TiledQ8<xn::metal_backend::q8::Q8<f32>>,
-        >::load(path, &d, gguf_reader, family),
+        >::load(
+            path, &d, gguf_reader, family
+        ),
         #[cfg(all(feature = "metal", target_os = "macos"))]
         Hardware::Metal(d) => FlowModel::<Unquantized<f32, _>>::load(path, &d, gguf_reader, family),
     }

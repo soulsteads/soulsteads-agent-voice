@@ -21,6 +21,7 @@ pub struct Spec {
     pub path: PathBuf,
     pub device: Option<AudioDevice>,
     pub packed_q8: Option<bool>,
+    pub packed_q4k: Option<bool>,
 }
 
 // The runtime owns its packed matrices after loading. The mapping and lock
@@ -74,6 +75,30 @@ impl std::io::Seek for Reader {
     }
 }
 impl xn::nn::var_builder::Reader for Reader {}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Packing {
+    Dense,
+    Q8,
+    Q4K,
+}
+
+impl Packing {
+    pub fn for_device(self, device: AudioDevice) -> Self {
+        match (self, device) {
+            (Self::Q4K, AudioDevice::Cpu | AudioDevice::Cuda) => Self::Q4K,
+            (Self::Q4K, _) => Self::Dense,
+            _ => self,
+        }
+    }
+
+    pub fn for_flow(self, layout: &Layout) -> Self {
+        match (self, layout.projection_quant) {
+            (Self::Q8, Some(GgmlDType::Q8_0)) | (Self::Q4K, Some(GgmlDType::Q4K)) => self,
+            _ => Self::Dense,
+        }
+    }
+}
 
 pub struct Layout {
     pub family: &'static str,
@@ -156,7 +181,10 @@ impl Layout {
                 projection_quant: t
                     .iter()
                     .all(|(key, info)| {
-                        !is_flow_projection(key, info) || info.ggml_dtype == layer.ggml_dtype
+                        !is_flow_projection(key, info)
+                            || (info.ggml_dtype == layer.ggml_dtype
+                                && info.shape.dims()[1]
+                                    .is_multiple_of(info.ggml_dtype.block_size()))
                     })
                     .then_some(layer.ggml_dtype),
             };
@@ -278,6 +306,57 @@ mod tests {
         assert_eq!(app.models["ph"].q8_policy(), Some(true));
         assert_eq!(app.models["mixed"].q8_policy(), Some(false));
         assert_eq!(app.models["expanded"].q8_policy(), Some(false));
+        Ok(())
+    }
+
+    #[test]
+    fn q4k_policy_and_payload_are_independent_of_q8() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let matrix = Tensor::zeros((2048, 512), candle_core::DType::F32, &Device::Cpu)?;
+        let q4k = QTensor::quantize(&matrix, GgmlDType::Q4K)?;
+        let f32 = QTensor::quantize(&Tensor::new(&[1f32], &Device::Cpu)?, GgmlDType::F32)?;
+        let path = dir.path().join("voice.gguf");
+        gguf_file::write(
+            &mut File::create(&path)?,
+            &[],
+            &[
+                ("flow_lm.transformer.layers.0.linear1.weight", &q4k),
+                ("flow_lm.bos_emb", &f32),
+                (
+                    "mimi.decoder_transformer.transformer.layers.0.linear1.weight",
+                    &f32,
+                ),
+            ],
+        )?;
+        for file in ["config.json", "tokenizer.json", "default-voice.safetensors"] {
+            File::create(dir.path().join(file))?;
+        }
+        let config = toml::from_str(&format!(
+            r#"
+            model_dir = '{}'
+            packed_q4k = false
+            [gguf.expanded]
+            path = '{1}'
+            [gguf.packed]
+            path = '{1}'
+            packed_q4k = true
+            packed_q8 = false
+            "#,
+            dir.path().display(),
+            path.display()
+        ))?;
+        let app = crate::Service::new(config)?;
+        let report = crate::hardware::inventory(&app, false);
+        let models = &report["gguf"];
+        assert_eq!(models["packed"]["packed_q4k"], true);
+        assert_eq!(models["expanded"]["packed_q4k"], false);
+        assert_eq!(models["packed"]["packed_q8"], false);
+        assert_eq!(
+            models["packed"]["q4_k"],
+            serde_json::json!({
+                "matrices": 1, "gguf_bytes": 589824, "fp32_bytes": 4194304
+            })
+        );
         Ok(())
     }
 

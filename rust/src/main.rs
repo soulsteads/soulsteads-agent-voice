@@ -1,8 +1,14 @@
 #![cfg_attr(
-    not(any(feature = "neutts", feature = "gguf-mmap")),
+    not(any(feature = "neutts", feature = "gguf-mmap", feature = "audio-cuda")),
     forbid(unsafe_code)
 )]
-#![cfg_attr(all(feature = "gguf-mmap", not(feature = "neutts")), deny(unsafe_code))]
+#![cfg_attr(
+    all(
+        any(feature = "gguf-mmap", feature = "audio-cuda"),
+        not(feature = "neutts")
+    ),
+    deny(unsafe_code)
+)]
 // wgpu adapter types require deeper Send/Sync trait resolution in Axum.
 #![cfg_attr(any(feature = "webgpu", feature = "vulkan"), recursion_limit = "256")]
 
@@ -125,6 +131,7 @@ struct Config {
     provider: String,
     audio_device: AudioDevice,
     packed_q8: bool,
+    packed_q4k: bool,
     candle_device: CandleDevice,
     gguf: BTreeMap<String, gguf::Spec>,
     openai: OpenAISettings,
@@ -145,6 +152,7 @@ impl Default for Config {
             provider: "cpu".into(),
             audio_device: Default::default(),
             packed_q8: true,
+            packed_q4k: true,
             candle_device: Default::default(),
             gguf: Default::default(),
             openai: OpenAISettings::default(),
@@ -297,28 +305,48 @@ impl Service {
                     .collect();
             }
             let spec = config.gguf.get(&name);
-            let packing_enabled = spec.and_then(|s| s.packed_q8).unwrap_or(config.packed_q8);
-            let packed_q8 = match layouts.get(&name) {
-                Some(layout) => layout.packed_q8(packing_enabled),
-                // Built-in presets may not be installed yet. Phonon also ships Q4_K.
-                None => {
-                    packing_enabled
-                        && (b.family == "rust-nemotron"
-                            || (b.family == "rust-phonon"
-                                && b.files.iter().any(|f| f.name == "model.q8.gguf")))
+            use candle_core::quantized::GgmlDType;
+            use gguf::Packing;
+            // Built-in presets may not be installed yet. Local files have
+            // already been inspected for uniform, row-aligned projections.
+            let projection = match layouts.get(&name) {
+                Some(layout) => layout.projection_quant,
+                None if b.family == "rust-nemotron" => Some(GgmlDType::Q8_0),
+                None if b.family == "rust-phonon" => {
+                    b.files.iter().find_map(|f| match f.name.as_str() {
+                        "model.q8.gguf" => Some(GgmlDType::Q8_0),
+                        "model.q4k.gguf" => Some(GgmlDType::Q4K),
+                        _ => None,
+                    })
                 }
+                _ => None,
+            };
+            let packing = match projection {
+                Some(GgmlDType::Q8_0)
+                    if spec.and_then(|s| s.packed_q8).unwrap_or(config.packed_q8) =>
+                {
+                    Packing::Q8
+                }
+                Some(GgmlDType::Q4K)
+                    if spec.and_then(|s| s.packed_q4k).unwrap_or(config.packed_q4k) =>
+                {
+                    Packing::Q4K
+                }
+                _ => Packing::Dense,
             };
             let device = selector.resolve(
                 config.audio_device.for_model(spec.and_then(|s| s.device))?,
                 &b.family,
-                packed_q8,
+                packing,
             );
+            let packing = packing.for_device(device);
             models.insert(
                 name,
                 Entry {
                     checkpoint: spec.map(|s| s.path.clone()),
                     device,
-                    packed_q8,
+                    packing,
+                    q4k: projection == Some(GgmlDType::Q4K),
                     bundle: b,
                     model: Mutex::new(None),
                 },
@@ -456,6 +484,9 @@ async fn models(State(app): State<App>) -> Json<Value> {
             item["format"] = json!("gguf");
             if let Some(enabled) = entry.q8_policy() {
                 item["packed_q8"] = json!(enabled);
+            }
+            if let Some(enabled) = entry.q4k_policy() {
+                item["packed_q4k"] = json!(enabled);
             }
         }
         if !entry.bundle.language_hints.is_empty() {

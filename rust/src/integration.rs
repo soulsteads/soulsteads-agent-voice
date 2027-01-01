@@ -663,7 +663,7 @@ async fn check_nemotron_stream(app: Arc<Service>) -> Result<()> {
 #[ignore = "requires Rust Phonon, Pocket TTS and Whisper Tiny English weights"]
 async fn streaming_speech_round_trip() -> Result<()> {
     let app = streaming_test_service(&["phonon-31m-en", "pocket-tts"], &["whisper-tiny.en"])?;
-    check_streaming_speech(app).await
+    check_streaming_speech(app, "phonon-31m-en", "pocket-tts").await
 }
 
 #[cfg(feature = "webgpu")]
@@ -687,16 +687,48 @@ async fn streaming_speech_webgpu() -> Result<()> {
     assert_eq!(row["device"], "webgpu");
     assert_eq!(row["packed_q8"], true);
     assert_eq!(row["q8_0"]["matrices"], 24);
-    check_streaming_speech(app).await
+    check_streaming_speech(app, "phonon-31m-en", "pocket-tts").await
 }
 
-async fn check_streaming_speech(app: Arc<Service>) -> Result<()> {
+#[tokio::test]
+#[ignore = "requires Phonon Q4_K, converted Pocket Q4_K and Whisper Tiny English"]
+async fn streaming_speech_q4k() -> Result<()> {
+    let mut config = Config::default();
+    if let Some(dir) = std::env::var_os("VOICE_TEST_MODEL_DIR") {
+        config.model_dir = dir.into();
+    }
+    if let Ok(device) = std::env::var("VOICE_TEST_AUDIO_DEVICE") {
+        assert_eq!(device, "cuda", "Packed Q4_K requires CPU or CUDA");
+        config.audio_device = AudioDevice::Cuda;
+    }
+    let prefix = if cfg!(feature = "onnx") { "rust-" } else { "" };
+    config.gguf.insert(
+        format!("{prefix}pocket-q4k"),
+        gguf::Spec {
+            path: config.model_dir.join("rust-pocket-tts/pocket-tts.q4k.gguf"),
+            device: None,
+            packed_q8: None,
+            packed_q4k: None,
+        },
+    );
+    let app = Arc::new(Service::new(config)?);
+    let inventory = hardware::inventory(&app, false);
+    for model in ["phonon-31m-en-q4k", "pocket-q4k"] {
+        let row = &inventory["gguf"][format!("{prefix}{model}")];
+        assert_eq!(row["packed_q4k"], true, "{row}");
+        assert_eq!(row["q4_k"]["matrices"], 24);
+        eprintln!("{model}: {row}");
+    }
+    check_streaming_speech(app, "phonon-31m-en-q4k", "pocket-q4k").await
+}
+
+async fn check_streaming_speech(app: Arc<Service>, phonon: &str, pocket: &str) -> Result<()> {
     let prefix = if cfg!(feature = "onnx") { "rust-" } else { "" };
     let base = listen(api(app.clone())).await?;
     for (model, voice, format) in [
-        ("phonon-31m-en", "default", "pcm"),
-        ("pocket-tts", "alba", "pcm"),
-        ("pocket-tts", "marius", "wav"),
+        (phonon, "default", "pcm"),
+        (pocket, "alba", "pcm"),
+        (pocket, "marius", "wav"),
     ] {
         let started = std::time::Instant::now();
         let mut response=app.http.post(format!("{base}/v1/audio/speech"))

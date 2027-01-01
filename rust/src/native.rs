@@ -39,7 +39,8 @@ pub struct Entry {
     pub bundle: Bundle,
     pub checkpoint: Option<PathBuf>,
     pub device: crate::AudioDevice,
-    pub packed_q8: bool,
+    pub packing: crate::gguf::Packing,
+    pub q4k: bool,
     pub model: Mutex<Option<(String, Model)>>,
 }
 
@@ -77,7 +78,11 @@ impl Entry {
                 self.bundle.family.as_str(),
                 "rust-phonon" | "rust-pocket" | "rust-nemotron"
             ))
-        .then_some(self.packed_q8)
+        .then_some(self.packing == crate::gguf::Packing::Q8)
+    }
+    pub fn q4k_policy(&self) -> Option<bool> {
+        self.q4k
+            .then_some(self.packing == crate::gguf::Packing::Q4K)
     }
     pub fn weights(&self, root: &Path) -> Result<PathBuf> {
         if let Some(path) = &self.checkpoint {
@@ -110,15 +115,19 @@ impl Entry {
             "rust-phonon" => Ok(Model::Flow(crate::local_tts::phonon(
                 &self.weights(&root)?,
                 self.device,
-                self.packed_q8,
+                self.packing,
             )?)),
             "rust-pocket" => Ok(Model::Flow(crate::local_tts::pocket(
                 &self.weights(&root)?,
                 self.device,
-                self.packed_q8,
+                self.packing,
             )?)),
             "rust-nemotron" => Ok(Model::Nemotron(std::sync::Arc::new(
-                crate::nemotron::Engine::load(&self.weights(&root)?, self.device, self.packed_q8)?,
+                crate::nemotron::Engine::load(
+                    &self.weights(&root)?,
+                    self.device,
+                    self.packing == crate::gguf::Packing::Q8,
+                )?,
             ))),
             "rust-whisper" => Ok(Model::Whisper(crate::whisper::Engine::load(
                 &root,
