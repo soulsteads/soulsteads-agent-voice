@@ -215,10 +215,19 @@ pub fn report(probe: bool) -> Value {
 
 // Compare the matrix payload with its expanded equivalent. This is not a
 // total memory estimate: activations, workspaces and the codec are separate.
-fn q8_sizes(path: &std::path::Path) -> Result<Value> {
+fn gguf_sizes(
+    path: &std::path::Path,
+    device: AudioDevice,
+    packed: bool,
+    row: &mut Value,
+) -> Result<()> {
     use candle_core::quantized::GgmlDType;
     let mut file = std::io::BufReader::new(std::fs::File::open(path)?);
     let (layout, gg) = crate::gguf::Layout::read(&mut file)?;
+    if layout.family == "rust-nemotron" {
+        let (layers, bytes) = crate::nemotron::attention_memory(&gg, device, packed);
+        row["attention"] = json!({"gpu_layers": layers, "gpu_kv_bytes_per_stream": bytes});
+    }
     let mut count = 0;
     let mut elements = 0u64;
     for (key, info) in gg.tensor_infos {
@@ -240,7 +249,8 @@ fn q8_sizes(path: &std::path::Path) -> Result<Value> {
     let expanded = elements
         .checked_mul(4)
         .ok_or_else(|| anyhow::anyhow!("Weight size overflow"))?;
-    Ok(json!({"matrices":count, "gguf_bytes":elements/32*34, "fp32_bytes":expanded}))
+    row["q8_0"] = json!({"matrices":count, "gguf_bytes":elements/32*34, "fp32_bytes":expanded});
+    Ok(())
 }
 
 pub fn inventory(app: &crate::Service, probe: bool) -> Value {
@@ -257,10 +267,12 @@ pub fn inventory(app: &crate::Service, probe: bool) -> Value {
                 row["packed_runtime"] = json!("wgpu-vulkan");
             }
             let root = app.config.model_dir.join(&entry.bundle.directory);
-            row["q8_0"] = entry
+            if let Err(e) = entry
                 .weights(&root)
-                .and_then(|p| q8_sizes(&p))
-                .unwrap_or_else(|e| json!({"error":e.to_string()}));
+                .and_then(|p| gguf_sizes(&p, entry.device, enabled, &mut row))
+            {
+                row["q8_0"] = json!({"error": e.to_string()});
+            }
         }
         models.insert(name.clone(), row);
     }
@@ -430,6 +442,7 @@ mod tests {
         ))?;
         let app = crate::Service::new(config)?;
         let info = &inventory(&app, false)["gguf"];
+        assert_eq!(info["dense"]["attention"]["gpu_layers"], 0);
         assert_eq!(info["dense"]["packed_q8"], false);
         assert_eq!(info["packed"]["packed_q8"], true);
         assert_eq!(

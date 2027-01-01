@@ -1,4 +1,5 @@
 //! Native Rust audio devices are independent of Sherpa's ONNX provider.
+pub mod attention;
 use anyhow::{Result, ensure};
 use serde::{Deserialize, Serialize};
 
@@ -106,7 +107,7 @@ fn verify_vulkan_adapter(name: &str, packed: &str) -> Result<()> {
 }
 
 // Keep ASR projection weights resident. The RNN-T search, feature extraction
-// and streaming caches stay on the host and remain independent per caller.
+// and convolution history stay on the host. Attention owns its KV cache.
 pub enum Matrix {
     DeviceOp(Box<Projection>),
     Cpu(candle_core::Tensor),
@@ -263,6 +264,13 @@ impl<Q: xn::BackendQ<T = f32>> Linear<Q> {
 }
 
 pub trait Checkpoint {
+    fn attention(
+        &self,
+        name: &str,
+        width: usize,
+        head: usize,
+        positions: &[f32],
+    ) -> Result<attention::Attention>;
     fn feed_forward(&self, name: &str, width: usize, hidden: usize) -> Result<Matrix>;
     fn qkv(&self, name: &str, width: usize) -> Result<Matrix>;
     fn dense(&self, key: &str) -> Result<Vec<f32>>;
@@ -297,6 +305,16 @@ fn tiled_q8<B: xn::Backend>(
 }
 
 impl<Q: xn::BackendQ<T = f32>> Checkpoint for Weights<Q> {
+    fn attention(
+        &self,
+        name: &str,
+        width: usize,
+        head: usize,
+        positions: &[f32],
+    ) -> Result<attention::Attention> {
+        attention::load(self, name, width, head, positions)
+    }
+
     fn dense(&self, key: &str) -> Result<Vec<f32>> {
         Ok(self
             .root
@@ -458,6 +476,77 @@ mod tests {
         Ok(())
     }
 
+    // Scalar reference for the test GGUF below. Q, position and output
+    // have identity weights, K negates the input and V adds 0.5.
+    fn check_attention(weights: &dyn Checkpoint) -> Result<()> {
+        use crate::nemotron::LEFT;
+        const WIDTH: usize = 64;
+        const HEAD: usize = 16;
+        let signal = |i: usize| (((i * 97 + i * i * 31) % 251) as f32 - 125.) / 150.;
+        let pos: Vec<_> = (0..(LEFT + 7) * WIDTH).map(signal).collect();
+        let start = weights.attention("attn", WIDTH, HEAD, &pos)?;
+        let mut run = start()?;
+        let mut other = start()?;
+        assert!(run(&[]).is_err());
+        assert!(run(&[0.; 5 * WIDTH]).is_err());
+        let mut history = Vec::new();
+        // Cross the context limit and compact the device storage twice.
+        for step in 0..27 {
+            let frames = match step {
+                0 | 24 => 1,
+                1 | 25 => 2,
+                2 | 26 => 3,
+                _ => 4,
+            };
+            let input: Vec<_> = (0..frames * WIDTH)
+                .map(|i| signal(301 * step + i))
+                .collect();
+            let previous = history.len() / WIDTH;
+            history.extend_from_slice(&input);
+            let output = run(&input)?;
+            assert_eq!(output.len(), input.len());
+            if step == 0 || step == 22 {
+                // A second microphone starts empty even after the first
+                // rolls over, and a new stream can reproduce its output.
+                let reference = if step == 0 {
+                    output.clone()
+                } else {
+                    start()?(&input)?
+                };
+                assert_eq!(other(&input)?, reference);
+                other = start()?;
+            }
+            for (i, row) in input.as_chunks::<WIDTH>().0.iter().enumerate() {
+                for h in (0..WIDTH).step_by(HEAD) {
+                    let mut scores = Vec::new();
+                    for (j, key) in history.as_chunks::<WIDTH>().0.iter().enumerate() {
+                        let offset = (LEFT + 3 + j - previous - i) * WIDTH;
+                        let score = (h..h + HEAD)
+                            .map(|k| -(row[k] + 0.25) * key[k] + (row[k] - 0.375) * pos[offset + k])
+                            .sum::<f32>();
+                        scores.push((score / (HEAD as f32).sqrt()).exp());
+                    }
+                    let total = scores.iter().sum::<f32>();
+                    for k in h..h + HEAD {
+                        let expected = scores
+                            .iter()
+                            .enumerate()
+                            .map(|(j, p)| p * (history[j * WIDTH + k] + 0.5))
+                            .sum::<f32>()
+                            / total;
+                        let got = output[i * WIDTH + k];
+                        assert!(
+                            (got - expected).abs() < 0.02,
+                            "step {step}, frame {i}, column {k}: {got} vs {expected}"
+                        );
+                    }
+                }
+            }
+            history.drain(..history.len().saturating_sub(LEFT * WIDTH));
+        }
+        Ok(())
+    }
+
     // Check both bias placement around SiLU and the order of attention
     // planes. Different frames and signs catch a row/plane mix-up.
     fn check_groups(hw: Hardware, packed: bool) -> Result<()> {
@@ -469,6 +558,13 @@ mod tests {
         let positive = QTensor::quantize(&eye, GgmlDType::Q8_0)?;
         let negative = QTensor::quantize(&eye.neg()?, GgmlDType::Q8_0)?;
         let bias = QTensor::quantize(&Tensor::new(&[0.5f32; 64], &Device::Cpu)?, GgmlDType::F32)?;
+        let bias_heads = |value: f32| {
+            QTensor::quantize(
+                &Tensor::from_vec(vec![value; 64], (4, 16), &Device::Cpu)?,
+                GgmlDType::F32,
+            )
+        };
+        let (u, v) = (bias_heads(0.25)?, bias_heads(-0.375)?);
         let mut file = std::io::Cursor::new(Vec::new());
         gguf_file::write(
             &mut file,
@@ -482,10 +578,15 @@ mod tests {
                 ("attn.linear_k.weight", &negative),
                 ("attn.linear_v.weight", &positive),
                 ("attn.linear_v.bias", &bias),
+                ("attn.linear_pos.weight", &positive),
+                ("attn.linear_out.weight", &positive),
+                ("attn.pos_bias_u", &u),
+                ("attn.pos_bias_v", &v),
             ],
         )?;
         file.set_position(0);
         let weights = hw.for_weights(packed)?.checkpoint(packed, file)?;
+        check_attention(weights.as_ref())?;
         let ff = weights.feed_forward("ff", 64, 64)?;
         let qkv = weights.qkv("attn", 64)?;
         for frames in [1, 4] {

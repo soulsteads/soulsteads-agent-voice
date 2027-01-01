@@ -534,12 +534,44 @@ fn streaming_test_service(gpu_models: &[&str], cpu_fixtures: &[&str]) -> Result<
 #[tokio::test]
 #[ignore = "requires the Nemotron streaming and Piper Rust presets"]
 async fn nemotron_stream_matches_upload_with_fragmented_pcm() -> Result<()> {
+    let app = streaming_test_service(&["nemotron-3.5-asr-streaming-0.6b"], &["piper"])?;
+    check_nemotron_stream(app).await
+}
+
+// The hardware test above intentionally rejects software adapters. Keep a
+// separate path for verifying cache rollover on a headless Vulkan driver.
+#[cfg(feature = "vulkan")]
+#[tokio::test]
+#[ignore = "requires a Vulkan driver, Nemotron streaming and Piper"]
+async fn nemotron_stream_vulkan() -> Result<()> {
+    let mut config = Config {
+        audio_device: AudioDevice::Vulkan,
+        ..Config::default()
+    };
+    if let Some(dir) = std::env::var_os("VOICE_TEST_MODEL_DIR") {
+        config.model_dir = dir.into();
+    }
+    check_nemotron_stream(Arc::new(Service::new(config)?)).await
+}
+
+async fn check_nemotron_stream(app: Arc<Service>) -> Result<()> {
     use futures_util::{SinkExt, StreamExt};
     use tokio_tungstenite::{connect_async, tungstenite::Message};
-    let app = streaming_test_service(&["nemotron-3.5-asr-streaming-0.6b"], &["piper"])?;
     let base = listen(api(app.clone())).await?;
     let prefix = if cfg!(feature = "onnx") { "rust-" } else { "" };
     let model = format!("{prefix}nemotron-3.5-asr-streaming-0.6b");
+    let report = hardware::inventory(&app, false);
+    let planned = &report["gguf"][&model]["attention"];
+    let expected_layers = if app.models[&model].device == AudioDevice::Cpu {
+        0
+    } else {
+        24
+    };
+    assert_eq!(planned["gpu_layers"], expected_layers);
+    assert_eq!(
+        planned["gpu_kv_bytes_per_stream"],
+        expected_layers * 2 * 72 * 1024 * 4
+    );
     let wav=app.http.post(format!("{base}/v1/audio/speech"))
         .json(&json!({"model":format!("{prefix}piper"),"input":"The sky is blue and the sun is shining today.","response_format":"wav"}))
         .send().await?.error_for_status()?.bytes().await?;

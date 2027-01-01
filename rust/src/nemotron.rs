@@ -1,8 +1,12 @@
 //! NVIDIA Nemotron 3.5 ASR Streaming 0.6B, FastConformer + RNN-T.
 //! Only immutable weights are shared. Each microphone has independent feature,
 //! attention, depthwise convolution and prediction-network history.
+use crate::accelerator::{AudioDevice, attention};
 use anyhow::{Context, Result, ensure};
-use candle_core::{Device, quantized::GgmlDType};
+use candle_core::{
+    Device,
+    quantized::{GgmlDType, gguf_file::Content},
+};
 use rustfft::{Fft, FftPlanner, num_complex::Complex32};
 use std::{
     collections::{HashMap, HashSet},
@@ -14,15 +18,58 @@ use std::{
 const WIDTH: usize = 1024;
 const HIDDEN: usize = 640;
 const HEAD: usize = 128;
-const LEFT: usize = 56;
+pub(crate) const LEFT: usize = 56;
+pub(crate) const CHUNK_FRAMES: usize = 4;
 const STEP: usize = 1280; // one encoded frame per 80 ms
-pub const CHUNK: usize = STEP * 4;
+pub const CHUNK: usize = STEP * CHUNK_FRAMES;
 const BLANK: usize = 13087;
 const LAYERS: usize = 24;
 const HISTORY: usize = 16 * 160 + 201;
 
+const ATTENTION_PARTS: [&str; 5] = [
+    "linear_q",
+    "linear_k",
+    "linear_v",
+    "linear_pos",
+    "linear_out",
+];
+
+fn device_groups(device: AudioDevice) -> bool {
+    matches!(
+        device,
+        AudioDevice::Cuda | AudioDevice::Vulkan | AudioDevice::Webgpu
+    )
+}
+
+fn full_attention(gg: &Content, prefix: &str, packed: bool) -> bool {
+    ATTENTION_PARTS.iter().all(|part| {
+        gg.tensor_infos
+            .get(&format!("{prefix}.{part}.weight"))
+            .is_some_and(|info| {
+                info.shape.dims() == [WIDTH, WIDTH]
+                    && (!packed || info.ggml_dtype == GgmlDType::Q8_0)
+            })
+    }) && ["pos_bias_u", "pos_bias_v"].iter().all(|part| {
+        gg.tensor_infos
+            .get(&format!("{prefix}.{part}"))
+            .is_some_and(|info| info.shape.dims() == [WIDTH / HEAD, HEAD])
+    })
+}
+
+// Keep the hardware report in sync with layer selection without opening a driver.
+pub fn attention_memory(gg: &Content, device: AudioDevice, packed: bool) -> (usize, usize) {
+    if !device_groups(device) {
+        return (0, 0);
+    }
+    let count = (0..LAYERS)
+        .filter(|i| full_attention(gg, &format!("encoder.layers.{i}.self_attn"), packed))
+        .count();
+    (count, count * attention::cache_bytes(WIDTH))
+}
+
 #[derive(Default)]
 struct Weights {
+    attention: Option<attention::Attention>,
     matrices: HashMap<String, crate::accelerator::Matrix>,
     vectors: HashMap<String, Vec<f32>>,
 }
@@ -33,10 +80,11 @@ impl Weights {
     fn load_groups(
         &mut self,
         index: usize,
-        gg: &candle_core::quantized::gguf_file::Content,
+        gg: &Content,
         checkpoint: &dyn crate::accelerator::Checkpoint,
         packed: bool,
         loaded: &mut HashSet<String>,
+        positions: &[f32],
     ) -> Result<()> {
         for (name, components) in [
             ("feed_forward1", &["linear1", "linear2"][..]),
@@ -45,20 +93,28 @@ impl Weights {
         ] {
             let prefix = format!("encoder.layers.{index}.{name}");
             let key = |part: &str| format!("{prefix}.{part}.weight");
-            if !components.iter().all(|part| {
-                gg.tensor_infos.get(&key(part)).is_some_and(|info| {
-                    info.shape.rank() == 2 && (!packed || info.ggml_dtype == GgmlDType::Q8_0)
-                })
-            }) {
-                continue;
-            }
-            let op = if name == "self_attn" {
-                checkpoint.qkv(&prefix, WIDTH)?
+            let components = if name == "self_attn" && full_attention(gg, &prefix, packed) {
+                self.attention = Some(checkpoint.attention(&prefix, WIDTH, HEAD, positions)?);
+                loaded.insert(format!("{prefix}.pos_bias_u"));
+                loaded.insert(format!("{prefix}.pos_bias_v"));
+                &ATTENTION_PARTS[..]
             } else {
-                let hidden = gg.tensor_infos[&key("linear1")].shape.dims()[0];
-                checkpoint.feed_forward(&prefix, WIDTH, hidden)?
+                if !components.iter().all(|part| {
+                    gg.tensor_infos.get(&key(part)).is_some_and(|info| {
+                        info.shape.rank() == 2 && (!packed || info.ggml_dtype == GgmlDType::Q8_0)
+                    })
+                }) {
+                    continue;
+                }
+                let op = if name == "self_attn" {
+                    checkpoint.qkv(&prefix, WIDTH)?
+                } else {
+                    let hidden = gg.tensor_infos[&key("linear1")].shape.dims()[0];
+                    checkpoint.feed_forward(&prefix, WIDTH, hidden)?
+                };
+                self.matrices.insert(name.into(), op);
+                components
             };
-            self.matrices.insert(name.into(), op);
             for part in components {
                 loaded.insert(key(part));
                 loaded.insert(format!("{prefix}.{part}.bias"));
@@ -116,11 +172,7 @@ pub struct Engine {
 }
 
 impl Engine {
-    pub fn load(
-        path: &Path,
-        device: crate::accelerator::AudioDevice,
-        packed_q8: bool,
-    ) -> Result<Self> {
+    pub fn load(path: &Path, device: AudioDevice, packed_q8: bool) -> Result<Self> {
         let mut file = crate::gguf::Reader::open(path)?;
         let (layout, gg) = crate::gguf::Layout::read(&mut file)?;
         ensure!(layout.family == "rust-nemotron", "Expected Nemotron GGUF");
@@ -148,14 +200,15 @@ impl Engine {
         }
         let mut weights = Weights::default();
         let mut layers: Vec<_> = (0..LAYERS).map(|_| Weights::default()).collect();
-        use crate::accelerator::AudioDevice;
-        let mut loaded = HashSet::new();
-        if matches!(
-            device,
-            AudioDevice::Cuda | AudioDevice::Vulkan | AudioDevice::Webgpu
-        ) {
+        // Relative positions from +59 through -3 for a four-frame chunk.
+        let positions = checkpoint.dense("encoder.pos_enc.pe")?;
+        let pos = positions
+            .get((4999 - LEFT - CHUNK_FRAMES + 1) * WIDTH..(4999 + CHUNK_FRAMES) * WIDTH)
+            .context("Invalid positions")?;
+        let mut loaded = HashSet::from(["encoder.pos_enc.pe".to_owned()]);
+        if device_groups(device) {
             for (index, layer) in layers.iter_mut().enumerate() {
-                layer.load_groups(index, &gg, checkpoint.as_ref(), packed_q8, &mut loaded)?;
+                layer.load_groups(index, &gg, checkpoint.as_ref(), packed_q8, &mut loaded, pos)?;
             }
         }
         let mut keys: Vec<_> = gg
@@ -202,15 +255,7 @@ impl Engine {
                 group.vectors.insert(name.into(), checkpoint.dense(key)?);
             }
         }
-        // Cache the relative key projections for offsets +59 through -3.
-        let positions = weights
-            .vectors
-            .remove("encoder.pos_enc.pe")
-            .context("No positions")?;
-        let pos = positions
-            .get((4999 - LEFT - 3) * WIDTH..(4999 + 4) * WIDTH)
-            .context("Invalid positions")?;
-        for layer in &mut layers {
+        for layer in layers.iter_mut().filter(|l| l.attention.is_none()) {
             let rel = layer.linear("self_attn.linear_pos", pos)?;
             layer.vectors.insert("relative".into(), rel);
             layer.matrices.remove("self_attn.linear_pos");
@@ -250,7 +295,16 @@ impl Engine {
             prompt,
             history: vec![],
             pending: vec![],
-            caches: (0..LAYERS).map(|_| Cache::default()).collect(),
+            caches: self
+                .layers
+                .iter()
+                .map(|layer| {
+                    Ok(Cache {
+                        device: layer.attention.as_ref().map(|start| start()).transpose()?,
+                        ..Cache::default()
+                    })
+                })
+                .collect::<Result<_>>()?,
             predictor: Predictor::default(),
             text: String::new(),
         };
@@ -360,6 +414,7 @@ fn add(x: &mut [f32], y: &[f32], scale: f32) {
 
 #[derive(Default)]
 struct Cache {
+    device: Option<attention::Stream>,
     keys: Vec<f32>,
     values: Vec<f32>,
     convolution: Vec<f32>,
@@ -367,6 +422,9 @@ struct Cache {
 
 impl Cache {
     fn attention(&mut self, w: &Weights, x: &[f32]) -> Result<Vec<f32>> {
+        if let Some(run) = &mut self.device {
+            return run(x);
+        }
         let previous = self.keys.len() / WIDTH;
         let q = if let Some(qkv) = w.matrices.get("self_attn") {
             let (mut planes, _) = qkv.apply(x)?;
@@ -391,7 +449,7 @@ impl Cache {
         for (i, row) in q.as_chunks::<WIDTH>().0.iter().enumerate() {
             for h in (0..WIDTH).step_by(HEAD) {
                 for (j, score) in scores.iter_mut().enumerate() {
-                    let offset = (LEFT + 3 + j - previous - i) * WIDTH;
+                    let offset = (LEFT + CHUNK_FRAMES - 1 + j - previous - i) * WIDTH;
                     let mut sum = 0.;
                     for k in h..h + HEAD {
                         sum += (row[k] + u[k]) * self.keys[j * WIDTH + k]

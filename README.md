@@ -283,7 +283,7 @@ Register trusted files at startup using [examples/gguf.toml](examples/gguf.toml)
 
 | Checkpoint layout | Companion files | Device behavior |
 | --- | --- | --- |
-| NVIDIA Nemotron 3.5 ASR Streaming 0.6B Q8_0 | Self-contained GGUF with embedded RNN-T vocabulary and prompts | Q8_0 matrix projections on supported devices. Audio features, streaming state and decoding stay on CPU. |
+| NVIDIA Nemotron 3.5 ASR Streaming 0.6B Q8_0 | Self-contained GGUF with embedded RNN-T vocabulary and prompts | Q8_0 matrix projections on supported devices. CUDA, Vulkan and WebGPU also run attention and keep its per-stream key/value cache on the device. |
 | Gradium Phonon 31M English Q8_0 or Q4_K | `config.json`, `tokenizer.json`, `default-voice.safetensors` | CPU uses quantized linears. CUDA can run Q8_0 directly. Metal, Vulkan and the CUDA Q4_K path expand weights at load time. |
 | Kyutai Pocket TTS English, six-layer flow LM | `tokenizer.json`, `alba.safetensors`, `marius.safetensors` | Q8_0 flow transformer projections on supported devices. Voice caches use FP32. |
 
@@ -299,9 +299,13 @@ Register the resulting path under `[gguf.pocket-local]` in your TOML. Use `souls
 
 #### Packed weights and checkpoint loading
 
-By default, Nemotron and Pocket TTS keep eligible Q8_0 linear layers packed on CPU, CUDA, Vulkan, Metal and WebGPU. Pocket on CUDA and large batches on Metal may use temporary dense weights. Nemotron still computes features, maintains the streaming state and searches the RNN-T vocabulary on CPU. The Pocket codec and voice caches remain in floating point. Safetensors presets are unchanged.
+By default, Nemotron and Pocket TTS keep eligible Q8_0 linear layers packed on CPU, CUDA, Vulkan, Metal and WebGPU. Pocket on CUDA and large batches on Metal may use temporary dense weights. Nemotron still computes audio features, maintains the convolution and prediction histories and searches the RNN-T vocabulary on CPU. The Pocket codec and voice caches remain in floating point. Safetensors presets are unchanged.
 
-On CUDA, Vulkan and WebGPU, Nemotron groups each feed-forward pair with its biases and SiLU activation. The query, key and value projections share an input upload and return together. For a layer with both feed-forward pairs and all three attention projections eligible, these seven projections take three host round trips. Mixed-precision groups retain independent projections when packing is enabled. CUDA also splits long Q8_0 position projections into tiles of up to 16 rows on the device to avoid an FP32 copy of the weight.
+On CUDA, Vulkan and WebGPU, each eligible Nemotron layer uploads the normalized attention input once. The device computes queries, keys, values, relative-position scores, softmax and the output projection. Only the projected output returns to the host. Each feed-forward pair also runs on the device with its biases and SiLU activation. CUDA splits long Q8_0 position projections into tiles of up to 16 rows to avoid an FP32 copy of the weight.
+
+With packing enabled, device attention requires Q8_0 query, key, value, position and output matrices. Mixed-precision layers can still group compatible projections and use CPU attention. The dense setting also supports device attention. CPU and Metal keep their attention histories in host memory.
+
+Each stream has an independent key/value cache. Attention sees the previous 56 frames and up to four new frames. Each GPU layer reserves 72 rows so it can append several chunks before moving the retained history. Across 24 layers this uses **13.5 MiB per stream** in FP32. The `hardware` command reports the planned layer count and buffer size under `gguf.<model>.attention.gpu_layers` and `gpu_kv_bytes_per_stream`. The estimate excludes temporary tensors, allocator overhead and shared weights.
 
 Use `packed_q8 = false` at the top of the TOML or within a Nemotron or Pocket `[gguf.name]` section to expand those matrices to FP32. A per-model setting overrides the global default. Registered Nemotron checkpoints use the packed backend only if at least one projection is Q8_0; dense projections in a mixed checkpoint stay dense. Restart after replacing a registered checkpoint with a different precision layout so device selection uses the new weights. Packed weights reduce memory use. Dense weights can be faster on CPUs without optimized integer kernels. Compare warm requests on your device before choosing a configuration. Differences in arithmetic can change the transcript or generated audio.
 
@@ -529,6 +533,8 @@ cargo test --release --locked --features candle-tts vibevoice_first_chunk -- --i
 VOICE_TEST_GGUF_CONFIG=voice.toml cargo test --release --locked registered_gguf_round_trip -- --ignored
 # With Nemotron streaming and Piper installed
 cargo test --release --locked nemotron_stream_matches -- --ignored
+# With the same models on Vulkan, including a software driver
+cargo test --release --locked --features vulkan nemotron_stream_vulkan -- --ignored
 cargo clippy --locked --all-targets -- -D warnings
 # With optional SDK and WebRTC build dependencies
 # With the native CUDA and Vulkan build dependencies and CUDA libraries
