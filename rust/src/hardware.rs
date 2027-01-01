@@ -150,6 +150,21 @@ fn candle_probe(device: CandleDevice) -> Result<String> {
     Ok(format!("{:?}", d.location()))
 }
 
+fn probe_result(test: impl FnOnce() -> Result<String> + std::panic::UnwindSafe) -> Value {
+    // Driver initialization can panic if a runtime library is missing.
+    match std::panic::catch_unwind(test) {
+        Ok(Ok(name)) => json!({"ok": true, "adapter": name}),
+        Ok(Err(error)) => json!({"ok": false, "error": error.to_string()}),
+        Err(_) => json!({"ok": false, "error": "Device probe panicked, see stderr"}),
+    }
+}
+
+fn mark_software(probe: &mut Value) {
+    if let Some(name) = probe["adapter"].as_str() {
+        probe["software"] = json!(software_adapter(name));
+    }
+}
+
 fn inspect(
     device: impl serde::Serialize,
     enabled: Result<()>,
@@ -160,13 +175,7 @@ fn inspect(
     if let Err(error) = enabled {
         entry["reason"] = json!(error.to_string());
     } else if probe {
-        // Some driver loaders panic when a library is missing. Keep reporting
-        // the remaining devices if one of these initializations fails.
-        entry["probe"] = match std::panic::catch_unwind(test) {
-            Ok(Ok(name)) => json!({"ok": true, "adapter": name}),
-            Ok(Err(error)) => json!({"ok": false, "error": error.to_string()}),
-            Err(_) => json!({"ok": false, "error": "Device probe panicked, see stderr"}),
-        };
+        entry["probe"] = probe_result(test);
     }
     entry
 }
@@ -180,15 +189,22 @@ pub fn report(probe: bool) -> Value {
         AudioDevice::Metal,
     ]
     .map(|device| {
-        let mut item = inspect(device, device.validate(), probe, || {
-            audio_probe(device, true)
-        });
-        item["packed_q8_0"] = json!(device.validate().is_ok());
-        if device == AudioDevice::Vulkan && device.validate().is_ok() {
+        let enabled = device.validate();
+        let compiled = enabled.is_ok();
+        let mut item = inspect(device, enabled, probe, || audio_probe(device, true));
+        item["packed_q8_0"] = json!(compiled);
+        if device == AudioDevice::Vulkan && compiled {
             item["packed_runtime"] = json!("wgpu-vulkan");
+            if probe {
+                // Keep the combined probe result for packed callers; direct Vulkan
+                // can still work when wgpu selects a different adapter.
+                let mut native = probe_result(|| audio_probe(device, false));
+                mark_software(&mut native);
+                item["native_probe"] = native;
+            }
         }
-        if let Some(name) = item["probe"]["adapter"].as_str() {
-            item["probe"]["software"] = json!(software_adapter(name));
+        if let Some(combined) = item.get_mut("probe") {
+            mark_software(combined);
         }
         item
     });
@@ -252,6 +268,73 @@ pub fn inventory(app: &crate::Service, probe: bool) -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn pocket_config(dir: &std::path::Path, device: &str) -> Result<crate::Config> {
+        use candle_core::quantized::{GgmlDType, QTensor, gguf_file};
+        let weight = Tensor::zeros((4096, 1024), candle_core::DType::F32, &Device::Cpu)?;
+        let other = QTensor::quantize(&Tensor::new(&[1f32], &Device::Cpu)?, GgmlDType::F32)?;
+        for (name, dtype) in [("dense", GgmlDType::F32), ("packed", GgmlDType::Q8_0)] {
+            let matrix = QTensor::quantize(&weight, dtype)?;
+            gguf_file::write(
+                &mut std::fs::File::create(dir.join(format!("{name}.gguf")))?,
+                &[],
+                &[
+                    ("flow_lm.transformer.layers.0.linear1.weight", &matrix),
+                    ("flow_lm.bos_emb", &other),
+                    (
+                        "mimi.decoder_transformer.transformer.layers.0.linear1.weight",
+                        &other,
+                    ),
+                ],
+            )?;
+        }
+        for file in ["tokenizer.json", "alba.safetensors", "marius.safetensors"] {
+            std::fs::File::create(dir.join(file))?;
+        }
+        Ok(toml::from_str(&format!(
+            "audio_device = '{device}'\nmodel_dir = '{}'\n[gguf.dense]\npath = '{}'\n[gguf.packed]\npath = '{}'",
+            dir.display(),
+            dir.join("dense.gguf").display(),
+            dir.join("packed.gguf").display()
+        ))?)
+    }
+
+    #[test]
+    fn dense_pocket_does_not_advertise_packed_q8() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let app = crate::Service::new(pocket_config(dir.path(), "cpu")?)?;
+        assert_eq!(app.models["dense"].q8_policy(), Some(false));
+        assert_eq!(app.models["packed"].q8_policy(), Some(true));
+        Ok(())
+    }
+
+    #[cfg(feature = "vulkan")]
+    #[test]
+    #[ignore = "requires features vulkan (only GPU feature) and mismatched Vulkan/wgpu adapters"]
+    fn vulkan_native_survives_packed_adapter_mismatch() -> Result<()> {
+        let report = report(true);
+        let vulkan = report["audio_device"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|row| row["device"] == "vulkan")
+            .unwrap();
+        assert_eq!(vulkan["probe"]["ok"], false, "{vulkan}");
+        assert!(
+            vulkan["probe"]["error"]
+                .as_str()
+                .unwrap()
+                .contains("Packed Vulkan requires")
+        );
+        assert_eq!(vulkan["native_probe"]["ok"], true, "{vulkan}");
+        assert_eq!(vulkan["native_probe"]["software"], false, "{vulkan}");
+        let dir = tempfile::tempdir()?;
+        let app = crate::Service::new(pocket_config(dir.path(), "auto")?)?;
+        assert_eq!(app.models["dense"].device, AudioDevice::Vulkan);
+        assert_eq!(app.models["packed"].device, AudioDevice::Cpu);
+        Ok(())
+    }
+
     #[test]
     fn q8_inventory_honors_overrides_without_loading_models() -> Result<()> {
         use candle_core::quantized::{GgmlDType, QTensor, gguf_file};
@@ -344,7 +427,7 @@ mod tests {
                     .as_array()
                     .unwrap()
                     .iter()
-                    .all(|row| row.get("probe").is_none())
+                    .all(|row| row.get("probe").is_none() && row.get("native_probe").is_none())
             );
         }
         let absent = inspect(

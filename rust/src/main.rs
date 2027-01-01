@@ -240,7 +240,7 @@ impl Service {
         );
         let mut bundles = native::catalog()?;
         config.candle_device.validate()?;
-        gguf::register(&config, &mut bundles)?;
+        let layouts = gguf::register(&config, &mut bundles)?;
         ensure!(
             config.provider == "cpu" || cfg!(feature = "onnx"),
             "GPU provider requires a matching ONNX build"
@@ -297,15 +297,17 @@ impl Service {
                     .collect();
             }
             let spec = config.gguf.get(&name);
-            let packed_q8 = spec.and_then(|s| s.packed_q8).unwrap_or(config.packed_q8);
-            let needs_packed = packed_q8
-                && (b.family == "rust-nemotron" || (b.family == "rust-pocket" && spec.is_some()));
+            let packing_enabled = spec.and_then(|s| s.packed_q8).unwrap_or(config.packed_q8);
+            let packed_q8 = b.family == "rust-nemotron" && packing_enabled
+                || layouts
+                    .get(&name)
+                    .is_some_and(|layout| layout.pocket_packed_q8(packing_enabled));
             let device = selector.resolve(
                 config
                     .audio_device
                     .for_model(&b.family, spec.and_then(|s| s.device))?,
                 &b.family,
-                needs_packed,
+                packed_q8,
             );
             models.insert(
                 name,

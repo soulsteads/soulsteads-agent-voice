@@ -152,7 +152,7 @@ pub fn pocket(path: &Path, device: AudioDevice, packed_q8: bool) -> Result<Box<d
         let (layout, _) = crate::gguf::Layout::read(&mut file)?;
         ensure!(layout.family == "rust-pocket", "Expected Pocket GGUF");
         file.rewind()?;
-        packed = packed_q8 && layout.dtype == candle_core::quantized::GgmlDType::Q8_0;
+        packed = layout.pocket_packed_q8(packed_q8);
         gguf_reader = Some(file);
     }
     match device.open()?.for_weights(packed)? {

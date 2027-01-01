@@ -374,11 +374,20 @@ audio_device = "vulkan"
 | `cargo build --locked --release --features candle-cuda,candle-tts` | Same toolkit, plus a BF16-capable GPU for speech synthesis. |
 | `cargo build --locked --release --features audio-cuda,vulkan` | Both toolchains. Select the device through TOML. |
 
-The `vulkan` feature includes packed kernels through wgpu. For packed Nemotron and Pocket GGUF models, Voice checks that wgpu selected Vulkan and that its adapter name matches the native Vulkan selection. The hardware report labels this path `wgpu-vulkan`. FP32 and Phonon continue to use the direct Vulkan backend. A separate `webgpu` feature enables the explicit `audio_device = "webgpu"` option.
+The `vulkan` feature includes packed kernels through wgpu. For packed Nemotron and Pocket GGUF models, Voice checks that wgpu selected Vulkan and that its adapter name matches the native Vulkan selection. The hardware report labels this path `wgpu-vulkan`. Vulkan's `probe.ok` covers both direct and packed kernels; `native_probe.ok` reports direct Vulkan independently for Phonon and dense models. A non-Q8 Pocket GGUF does not require the packed probe in `auto` mode. Restart after replacing a Pocket checkpoint with one of a different precision so Voice can recompute the device and packing policy. A separate `webgpu` feature enables the explicit `audio_device = "webgpu"` option.
 
 Vulkan may select a software driver. On a multi-GPU host, set `XN_VULKAN_DEVICE` and `XN_WEBGPU_DEVICE` to the indices of the desired GPU in each runtime. Enumeration order can differ, and identical adapter names cannot distinguish two cards of the same model. If the backend or name check fails, align the selections or set `packed_q8 = false`. CUDA uses device zero after `CUDA_VISIBLE_DEVICES` filtering. For a combined build, set `audio_device = "cuda"` globally and `device = "vulkan"` on a specific GGUF entry to split models between backends.
 
 Add `https` to the feature list for in-app downloads. Accelerator memory usage can exceed the GGUF file size. Expanding Nemotron to FP32 requires several GB. Measure latency on the deployment machine, especially for small batches that transfer intermediate results between host and device.
+
+**DGX Spark (GB10, Linux AArch64):** With CUDA 13.0 and `nvcc` on `PATH`, build for compute capability 12.1. The current `qwen-asr` dependency uses ARM dot-product instructions in its CPU kernels, so a generic AArch64 build can fail with `instruction requires: dotprod`, even when testing other models. Enable the feature for this build only on a CPU that reports `asimddp` (such as GB10):
+
+```sh
+CUDA_COMPUTE_CAP=121 RUSTFLAGS='-C target-feature=+dotprod' \
+  cargo build --locked --release --features audio-cuda
+```
+
+Do not use that binary on an ARM CPU without dot-product support.
 
 ### ONNX GPU providers and additional voices
 
@@ -502,6 +511,7 @@ The Rust RTC client subscribes only to the named caller's microphone, publishes 
 ```sh
 cargo fmt --all -- --check
 cargo test --workspace --locked
+node --test assets/web/tests/*.test.mjs
 # After installing whisper-tiny.en and piper in the default cache
 cargo test --release --locked local_audio_round_trip -- --ignored
 cargo test --release --locked explicit_device_round_trip -- --ignored

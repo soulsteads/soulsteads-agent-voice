@@ -6,6 +6,7 @@ use candle_core::quantized::{GgmlDType, gguf_file::Content};
 use indexmap::IndexMap;
 use serde::Deserialize;
 use std::{
+    collections::BTreeMap,
     fs::File,
     io::BufReader,
     path::{Path, PathBuf},
@@ -78,6 +79,10 @@ pub struct Layout {
 }
 
 impl Layout {
+    pub fn pocket_packed_q8(&self, enabled: bool) -> bool {
+        enabled && self.family == "rust-pocket" && self.dtype == GgmlDType::Q8_0
+    }
+
     pub fn inspect(path: &Path) -> Result<Self> {
         ensure!(
             path.extension().is_some_and(|s| s == "gguf"),
@@ -151,8 +156,12 @@ impl Layout {
     }
 }
 
-pub fn register(config: &Config, catalog: &mut IndexMap<String, Bundle>) -> Result<()> {
+pub fn register(
+    config: &Config,
+    catalog: &mut IndexMap<String, Bundle>,
+) -> Result<BTreeMap<String, Layout>> {
     config.audio_device.validate()?;
+    let mut layouts = BTreeMap::new();
     for (name, spec) in &config.gguf {
         ensure!(
             !name.trim().is_empty() && !catalog.contains_key(name),
@@ -186,8 +195,9 @@ pub fn register(config: &Config, catalog: &mut IndexMap<String, Bundle>) -> Resu
         b.files.clear();
         b.sha256.clear();
         catalog.insert(name.clone(), b);
+        layouts.insert(name.clone(), layout);
     }
-    Ok(())
+    Ok(layouts)
 }
 
 #[cfg(test)]
