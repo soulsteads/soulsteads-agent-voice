@@ -73,7 +73,7 @@ Read the response as 24 kHz mono signed little-endian PCM16. HTTP chunk boundari
 
 ## NVIDIA Nemotron 3.5 ASR Streaming 0.6B
 
-The default Rust build accepts `nemotron-3.5-asr-streaming-0.6b`. An ONNX-enabled build uses `rust-nemotron-3.5-asr-streaming-0.6b` for the same Rust engine. This is a local recognizer distinct from the separately hosted Transcribe 30B model. Use the [NVIDIA model card](https://huggingface.co/nvidia/nemotron-3.5-asr-streaming-0.6b) to review its license and the quality tiers for 40 locales. The installer verifies NVIDIA’s 742 MB Q8_0 GGUF at a pinned revision. Eligible CPU projections stay packed by default. Allow several GB of RAM if you choose FP32. No NeMo, Python, ONNX Runtime or external process is used.
+The default Rust build accepts `nemotron-3.5-asr-streaming-0.6b`. An ONNX-enabled build uses `rust-nemotron-3.5-asr-streaming-0.6b` for the same Rust engine. This is a local recognizer distinct from the [separately hosted Transcribe 30B model](gguf.md#nemotron-35-transcribe-30b-gguf). Use the [NVIDIA model card](https://huggingface.co/nvidia/nemotron-3.5-asr-streaming-0.6b) to review its license and the quality tiers for 40 locales. The installer verifies NVIDIA’s 742 MB Q8_0 GGUF at a pinned revision. Eligible CPU projections stay packed by default. Allow several GB of RAM if you choose FP32. No NeMo, Python, ONNX Runtime or external process is used.
 
 With the HTTPS build, install the model and start the server. For an offline build, use **Get files** and the import command in the library.
 
@@ -88,6 +88,8 @@ From another terminal, submit your own recording or [create `question.wav`](audi
 curl -f http://127.0.0.1:8765/v1/audio/transcriptions \
   -F model=nemotron-3.5-asr-streaming-0.6b -F language=en-US -F file=@question.wav
 ```
+
+For word times, segment times and SRT or WebVTT exports, see [timestamps and subtitles](audio-api.md#timestamps-and-subtitles).
 
 For live transcription without an agent, open `ws://127.0.0.1:8765/v1/audio/transcriptions/stream`. This is a Voice WebSocket extension. The multipart API does not implement SSE.
 

@@ -1,0 +1,6 @@
+# Separate NeMo-Speech.cpp server. Use prepare-nemotron to plan its GGUF files.
+[servers."nemotron-3.5-transcribe-30b"]
+task = "stt"
+api = "nemo-speech"
+model = "salm"
+base_url = "http://127.0.0.1:8080/v1"

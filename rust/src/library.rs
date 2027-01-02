@@ -172,7 +172,7 @@ async fn list(State(app): State<App>) -> Json<Value> {
             "id":id, "title":b.title, "aliases":aliases, "publisher":b.publisher,
             "languages":b.languages, "task":b.task, "size":b.archive_size,
             "configured":m.checkpoint.is_some(), "format":m.is_gguf().then_some("gguf"),
-            "draft_tokens":app.config.gguf.get(id).and_then(crate::gguf::Spec::draft_width),
+            "timestamps":m.timestamps(),"draft_tokens":app.config.gguf.get(id).and_then(crate::gguf::Spec::draft_width),
             "audio_device":m.compute_device(&app.config), "packed_q8":m.q8_policy(), "packed_q4k":m.q4k_policy(),
             "installed":app.installed(m), "hints":b.language_hints, "voices":voices, "streaming_pcm":streaming.is_some(),
             "downloadable":m.checkpoint.is_none() && cfg!(feature="https"), "loaded":loaded, "runtime":runtime,
@@ -185,7 +185,7 @@ async fn list(State(app): State<App>) -> Json<Value> {
         models.push(json!({"id":id,"title":id,"publisher":"Local","audio_device":m.device(),"task":m.task(),"installed":true,"configured":true,"loaded":m.loaded()}));
     }
     for (id, m) in &app.config.servers {
-        models.push(json!({"id":id,"title":id,"publisher":"Server","task":m.task,"configured":true,"installed":true}));
+        models.push(json!({"id":id,"title":id,"publisher":"Server","task":m.task,"timestamps":m.nemo_speech(),"diarization":m.nemo_speech(),"configured":true,"installed":true}));
     }
     let agents: BTreeMap<_, _> = app
         .config
@@ -420,7 +420,7 @@ pub fn router_config(app: &Service, key: PathBuf, port: u16, voice: u16) -> Resu
     )
 }
 
-fn verify(
+pub(crate) fn verify(
     mut res: impl Read,
     mut file: impl Write,
     size: u64,
