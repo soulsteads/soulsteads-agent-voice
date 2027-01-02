@@ -2,9 +2,17 @@
 
 [Soulsteads Voice](../README.md) · [All guides](../README.md#guides)
 
-Use the [quick start](../README.md#quick-start) to download models from the browser. To import a local copy or keep separate online and offline builds, follow the steps below from the repository root.
+The [user service](install.md) includes browser downloads. To run Voice manually, clone the source and run the commands in this guide from the repository root.
 
-Use stable Rust 1.95 or newer and initialize the pinned [Soulsteads Platform](https://github.com/soulsteads/soulsteads-platform) submodule. The default build uses Rust implementations of inference and all six audio output formats. It requires no Python, FFmpeg, ONNX Runtime or C++ speech SDK.
+```sh
+git clone --recurse-submodules https://github.com/soulsteads/soulsteads-agent-voice.git
+cd soulsteads-agent-voice
+cargo run --release --locked --features https -- serve
+```
+
+Open [the model library](http://127.0.0.1:8765) to [choose a model pair](#choose-a-model-pair). Stop this server before starting another build on the same port.
+
+Use stable Rust 1.95 or newer and initialize the pinned [Soulsteads Platform](https://github.com/soulsteads/soulsteads-platform) submodule. The default CPU build runs inference in Rust. It decodes, mixes, resamples and encodes audio in process and supports six audio output formats. It requires no Python, FFmpeg, ONNX Runtime or C++ speech SDK.
 
 ## Pure Rust runtime
 
@@ -46,7 +54,7 @@ export PATH="$PWD/target/online/release:$PATH"
 
 ## Choose a model pair
 
-Open **[http://127.0.0.1:8765](http://127.0.0.1:8765)** on the server machine. The library and management API accept only loopback clients and local hostnames. The executable embeds the UI and platform styles. No Node service or CDN is required.
+Open **[http://127.0.0.1:8765](http://127.0.0.1:8765)** on the server machine. The library, HTTP API and WebSocket routes share one listener. The library and management API accept only loopback clients and local hostnames. The executable embeds the UI and platform styles. No Node service or CDN is required.
 
 1. Search **Models** for **Whisper Tiny.En** and **Piper Lessac**. Download both for a small English setup. The **Downloads** tab tracks the queue, extraction and retries. Downloads run one at a time and continue if you close the tab. Keep the server running.
 2. Choose **Use model** or switch the active pair at the top. Selecting a model name shows its API ID, runtime support and file checksums. **Unload from memory** releases an idle model in the running process. Files stay installed and reload on the next request.

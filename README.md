@@ -10,15 +10,13 @@ Voice runs local speech models on your CPU. Try them in the browser, connect an 
 
 ## Quick start
 
-With Git and [Rust 1.95 or newer](https://rustup.rs/), build Voice with browser downloads enabled.
+On Linux or macOS, install Git, curl, a C linker and [Rust 1.95 or newer](https://rustup.rs/). Run this command as your regular user to install or upgrade Voice.
 
 ```sh
-git clone --recurse-submodules https://github.com/soulsteads/soulsteads-agent-voice.git
-cd soulsteads-agent-voice
-cargo run --release --locked --features https -- serve
+curl -fsSL https://raw.githubusercontent.com/soulsteads/soulsteads-agent-voice/main/install.sh | bash
 ```
 
-Open [http://127.0.0.1:8765](http://127.0.0.1:8765) on the same machine.
+The [installer](install.sh) builds from source. Accept the prompt to start the [user service](docs/install.md), or run the foreground command it prints. Open [http://127.0.0.1:8765](http://127.0.0.1:8765) on the same machine.
 
 1. In **Models**, download **Piper Lessac** for speech and **Whisper Tiny.En** for English transcription (about 220 MB total).
 2. Check the active pair at the top of the page. Choose **Use model** for either model if needed.
@@ -31,6 +29,7 @@ Open [http://127.0.0.1:8765](http://127.0.0.1:8765) on the same machine.
 
 | I want to… | Start here |
 | --- | --- |
+| Start, stop or upgrade Voice | [Installation and user services](docs/install.md) |
 | Install offline, switch models or [migrate an older configuration](docs/setup.md#migrating-optional-model-configurations) | [Model library setup](docs/setup.md) |
 | Generate a WAV, transcribe it or connect [Model Router](docs/audio-api.md#connect-soulsteads-model-router) | [Audio API and CLI](docs/audio-api.md) |
 | Talk to [Agent Harness](docs/agents.md#talk-to-soulsteads-harness), tune interruptions or use LiveKit | [Agent conversations](docs/agents.md) |

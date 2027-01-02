@@ -27,6 +27,10 @@ jobs:
         with:
           submodules: true
           persist-credentials: false
+      - name: Check the source installer
+        run: |
+          bash -n install.sh
+          python3 -B tests/test_install.py
       - name: Select stable Rust
         run: rustup update stable --no-self-update
       - name: Install Vulkan compiler and software driver

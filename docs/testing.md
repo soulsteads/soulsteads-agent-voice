@@ -2,9 +2,11 @@
 
 [Soulsteads Voice](../README.md) · [All guides](../README.md#guides)
 
-Run the core checks from the repository root after [initializing the Platform submodule](setup.md#pure-rust-runtime). The web tests require Node.js.
+Run the core checks from the repository root after [initializing the Platform submodule](setup.md#pure-rust-runtime). The web tests require Node.js. The installer tests use Python 3 and simulate service managers in disposable homes. Run them as a regular user.
 
 ```sh
+bash -n install.sh
+python3 -B tests/test_install.py
 cargo fmt --all -- --check
 cargo test --workspace --locked
 node --test assets/web/tests/*.test.mjs
