@@ -158,8 +158,7 @@ esac""")
         self.assertIn("voice-2", self.exe.read_text())
         self.assertNotIn("launchctl", self.log.read_text())
 
-    def test_mac_declining_at_terminal_leaves_login_disabled(self):
-        self.env["OS"] = "Darwin"
+    def install_at_terminal(self, answer):
         # Let the host's script(1) own the PTY and its controlling session.
         # Bash still reads the installer from a pipe and the reply from /dev/tty.
         self.env["INSTALLER"] = str(Path(__file__).resolve().parents[1] / "install.sh")
@@ -183,7 +182,7 @@ esac""")
                         break
                     output.extend(chunk)
                 self.assertIn(b"Enable and start", output)
-                proc.stdin.write(b"n\n")
+                proc.stdin.write(answer + b"\n")
                 proc.stdin.flush()
                 self.assertEqual(proc.wait(timeout=15), 0, output)
             finally:
@@ -191,7 +190,33 @@ esac""")
                     proc.kill()
                     proc.wait()
         self.assertTrue(self.exe.exists())
+        return output
+
+    def test_mac_declining_at_terminal_leaves_login_disabled(self):
+        self.env["OS"] = "Darwin"
+        self.install_at_terminal(b"n")
         self.assertFalse((self.home / "Library/LaunchAgents/com.soulsteads.voice.plist").exists())
+        self.assertNotIn("launchctl bootstrap", self.log.read_text())
+
+    def test_mac_blank_at_terminal_leaves_login_disabled(self):
+        self.env["OS"] = "Darwin"
+        output = self.install_at_terminal(b"")
+        self.assertFalse((self.home / "Library/LaunchAgents/com.soulsteads.voice.plist").exists())
+        self.assertNotIn("launchctl bootstrap", self.log.read_text())
+        self.assertIn(b"[y/N]", output)
+
+    def test_linux_blank_at_terminal_does_not_start_service(self):
+        output = self.install_at_terminal(b"")
+        calls = self.log.read_text()
+        self.assertNotIn("systemctl --user enable", calls)
+        self.assertNotIn("systemctl --user restart", calls)
+        self.assertIn(b"[y/N]", output)
+
+    def test_mac_affirmative_at_terminal_enrolls_at_login(self):
+        self.env["OS"] = "Darwin"
+        self.install_at_terminal(b"yes")
+        self.assertTrue((self.home / "Library/LaunchAgents/com.soulsteads.voice.plist").is_file())
+        self.assertIn("launchctl bootstrap", self.log.read_text())
 
     def test_launch_agent_arguments(self):
         self.env["OS"] = "Darwin"

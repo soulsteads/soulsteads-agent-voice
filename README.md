@@ -16,7 +16,7 @@ On Linux or macOS, install Git, curl, a C linker and [Rust 1.95 or newer](https:
 curl -fsSL https://raw.githubusercontent.com/soulsteads/soulsteads-agent-voice/main/install.sh | bash
 ```
 
-The [installer](install.sh) builds from source. Accept the prompt to start the [user service](docs/install.md), or run the foreground command it prints. Open [http://127.0.0.1:8765](http://127.0.0.1:8765) on the same machine.
+The [installer](install.sh) builds from source. Answer `y` to start the [user service](docs/install.md), or press Enter to prepare it and run the foreground command it prints. Open [http://127.0.0.1:8765](http://127.0.0.1:8765) on the same machine.
 
 1. In **Models**, download **Piper Lessac** for speech and **Whisper Tiny.En** for English transcription (about 220 MB total).
 2. Check the active pair at the top of the page. Choose **Use model** for either model if needed.

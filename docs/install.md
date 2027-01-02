@@ -20,7 +20,7 @@ No model files are bundled. Open [the model library](http://127.0.0.1:8765) afte
 
 ## Start or upgrade
 
-Run the same [install command](../README.md#quick-start) to rebuild from the current main branch. Accept the terminal prompt to start the service at login and restart any running instance now. An active conversation will end on restart. Voice listens only on `127.0.0.1:8765`. Stop a foreground copy before starting the service.
+Run the same [install command](../README.md#quick-start) to rebuild from the current main branch. Answer `y` at the terminal prompt to start the service at login and restart any running instance now. Press Enter to decline. An active conversation will end on restart. Voice listens only on `127.0.0.1:8765`. Stop a foreground copy before starting the service.
 
 If you decline, use `--no-start` or run without a terminal, the installer prints a foreground command. A fresh install stays disabled at login. On macOS the installer keeps the prepared service file outside `~/Library/LaunchAgents`. On upgrades it preserves your existing login setting and leaves running processes alone.
 
@@ -47,7 +47,7 @@ To stop the service and disable automatic startup, run `systemctl --user disable
 
 ## macOS
 
-To enable a prepared service, rerun the [installer](../README.md#quick-start) in a graphical login session and accept the prompt. The installer registers the LaunchAgent and starts Voice. Check its status with the following command.
+To enable a prepared service, rerun the [installer](../README.md#quick-start) in a graphical login session and answer `y` at the prompt. The installer registers the LaunchAgent and starts Voice. Check its status with the following command.
 
 ```sh
 launchctl print "gui/$UID/com.soulsteads.voice"
