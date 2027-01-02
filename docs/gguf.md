@@ -30,16 +30,29 @@ The `hardware` command lists the original `tensor_types` and the number of `tran
 
 ## Speculative decoding for Whisper
 
-A draft model proposes tokens and the target verifies them together, correcting the first disagreement. To try this with Tiny English, install both checkpoints and edit the paths in [whisper-draft.toml](../examples/whisper-draft.toml) to match your cache.
+Start with [examples/speculative.toml](../examples/speculative.toml). For repetitive speech, try the lookup method first. It needs only the target weights.
 
 ```sh
-soulsteads-voice install whisper-tiny.en-gguf-q80 whisper-tiny.en-gguf-q40
-soulsteads-voice --config examples/whisper-draft.toml serve
+soulsteads-voice install whisper-tiny.en-gguf-q80
+soulsteads-voice --config examples/speculative.toml serve
 ```
 
-Send `model=assisted-whisper` to `/v1/audio/transcriptions`. Compare it with `whisper-tiny.en-gguf-q80` alone on the same audio. The example uses two Tiny networks with different weight precision. In local CPU testing this increased latency. Both encoders run and both models occupy memory. A smaller, accurate draft is preferable.
+Send `model=whisper-tiny.en-gguf-q80` to `/v1/audio/transcriptions`. Each `[speculative."<model-id>"]` section selects one method for a local Rust model. Use the exact catalog ID, including the `rust-` prefix for built-in models in ONNX builds. Remove a section to disable speculation for that model. The standard audio request stays unchanged.
 
-Set `draft` to a different Whisper GGUF with identical tokenizer JSON, vocabulary size and mel bins, and at least as much decoder context. `draft_tokens` ranges from 1 to 8 and defaults to 4. The model library and `/v1/models` show this limit. Omit both settings to disable speculation. This feature applies only to Whisper GGUF.
+- **Lookup** uses `lookup_ngram` (1–8) to match the last few tokens against earlier text in this 25-second audio window. The host proposes the continuation from the most recent match. Without a match, the target decodes one token.
+- **Draft model** uses `draft_model` to name a second installed Whisper model. Pair GGUF or Safetensors checkpoints with identical tokenizer JSON, vocabulary size and mel bins. The draft needs at least the target’s decoder context. Compatible encoder dimensions allow both decoders to share the target’s audio features. Other pairs run both encoders. For local paths, [whisper-draft.toml](../examples/whisper-draft.toml) still accepts a GGUF `draft` beside the target `path`. Use only one configuration per target.
+
+Both methods accept `draft_tokens` (1–8, default 4). The greedy target checks the proposed sequence together, corrects the first mismatch and narrows the next block after a rejection. Its attention cache reuses accepted positions and overwrites rejected ones. The neural draft and target run on the same `candle_device` (CPU, CUDA or Metal). The decoder reads back token IDs once per block. With CPU Safetensors, enabling speculation selects the Candle decoder in place of Mercury’s default CPU decoder.
+
+## Speculative decoding for streaming Nemotron
+
+For `nemotron-3.5-asr-streaming-0.6b`, set `blank_frames` from 2 to 4. A blank advances time without changing the RNN-T predictor. The joiner checks upcoming frames together until the first label, then discards stale predictions. CPU decoding checks one frame at a time during label bursts. This works for uploaded audio and live PCM with no extra buffering beyond the existing 320 ms chunk. It uses `audio_device` (CPU, CUDA, Vulkan, WebGPU or Metal). GPU decoding returns one ID per frame instead of the full vocabulary. See [hardware build features](hardware.md).
+
+## Measure speculation
+
+The web library shows proposal acceptance and target passes in model details. The `speculative` object in `/v1/models`, `/api/library` and the hardware inventory reports the method and limits. Server counters accumulate per model until restart. Compare changes in `accepted`, `proposed`, `committed` and `target_passes` across identical recordings. Whisper counts generated text tokens and Nemotron counts joiner decisions including blanks. Passes exclude encoding and Whisper’s initial language check.
+
+Measure warm end-to-end latency too. A same-size draft can cost more than the passes it saves, even with high acceptance. Benchmark against the same target with speculation disabled. These settings apply to the two Rust ASR decoders above. Nemotron 30B uses its separate server settings below.
 
 ## Convert Pocket TTS
 

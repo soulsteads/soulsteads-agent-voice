@@ -538,6 +538,45 @@ async fn nemotron_stream_matches_upload_with_fragmented_pcm() -> Result<()> {
     check_nemotron_stream(app).await
 }
 
+#[tokio::test]
+#[ignore = "requires the Nemotron streaming and Piper Rust presets"]
+async fn nemotron_speculative_matches_greedy() -> Result<()> {
+    let mut app = streaming_test_service(&["nemotron-3.5-asr-streaming-0.6b"], &["piper"])?;
+    let pcm = crate::whisper::test_pcm(&app)?;
+    let prefix = if cfg!(feature = "onnx") { "rust-" } else { "" };
+    let id = format!("{prefix}nemotron-3.5-asr-streaming-0.6b");
+    let decode = |app: &Service| -> Result<Value> {
+        let crate::native::Model::Nemotron(model) = app.models[&id].load(&id, &app.config, "en")?
+        else {
+            unreachable!()
+        };
+        let mut stream = model.stream("en")?;
+        for part in pcm.chunks(1423) {
+            stream.push(part)?;
+        }
+        Ok(stream.finish()?.verbose(pcm.len(), "en", true, true))
+    };
+    let original = decode(&app)?;
+    assert!(
+        original["text"]
+            .as_str()
+            .unwrap()
+            .to_lowercase()
+            .contains("sun is shining")
+    );
+    let app = Arc::get_mut(&mut app).unwrap();
+    app.config
+        .speculative
+        .insert(id.clone(), toml::from_str("blank_frames=4")?);
+    crate::speculative::configure(&app.config, &mut app.models)?;
+    assert_eq!(decode(app)?, original);
+    let counts = app.models[&id].speculation.as_ref().unwrap().report();
+    eprintln!("{id}: {counts}");
+    assert!(counts["accepted"].as_u64().unwrap() > 0);
+    assert!(counts["target_passes"].as_u64() < counts["committed"].as_u64());
+    Ok(())
+}
+
 // The hardware test above intentionally rejects software adapters. Keep a
 // separate path for verifying cache rollover on a headless Vulkan driver.
 #[cfg(feature = "vulkan")]

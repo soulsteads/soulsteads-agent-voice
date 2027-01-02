@@ -34,6 +34,7 @@ mod remote;
 mod room;
 mod salm;
 mod sdk;
+mod speculative;
 mod streaming;
 mod synthesis;
 mod timeline;
@@ -138,6 +139,7 @@ struct Config {
     packed_q4k: bool,
     candle_device: CandleDevice,
     gguf: BTreeMap<String, gguf::Spec>,
+    speculative: BTreeMap<String, speculative::Spec>,
     openai: OpenAISettings,
     threads: i32,
     agents: BTreeMap<String, agents::Agent>,
@@ -159,6 +161,7 @@ impl Default for Config {
             packed_q4k: true,
             candle_device: Default::default(),
             gguf: Default::default(),
+            speculative: Default::default(),
             openai: OpenAISettings::default(),
             threads: 2,
             agents: Default::default(),
@@ -356,6 +359,7 @@ impl Service {
             models.insert(
                 name,
                 Entry {
+                    speculation: None,
                     checkpoint: spec.map(|s| s.path.clone()),
                     device,
                     packing,
@@ -365,6 +369,7 @@ impl Service {
                 },
             );
         }
+        speculative::configure(&config, &mut models)?;
         let http = reqwest::Client::builder()
             .no_proxy()
             .redirect(reqwest::redirect::Policy::none())
@@ -493,14 +498,17 @@ async fn models(State(app): State<App>) -> Json<Value> {
         if let Some(device) = entry.compute_device(&app.config) {
             item["audio_device"] = device;
         }
+        if let Some(plan) = &entry.speculation {
+            item["speculative"] = plan.report();
+            if let Some(tokens) = plan.draft_width() {
+                item["draft_tokens"] = json!(tokens);
+            }
+        }
         if entry.timestamps() {
             item["timestamps"] = json!(true);
         }
         if entry.is_gguf() {
             item["format"] = json!("gguf");
-            if let Some(width) = app.config.gguf.get(name).and_then(gguf::Spec::draft_width) {
-                item["draft_tokens"] = json!(width);
-            }
             if let Some(enabled) = entry.q8_policy() {
                 item["packed_q8"] = json!(enabled);
             }

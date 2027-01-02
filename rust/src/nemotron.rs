@@ -2,6 +2,7 @@
 //! Only immutable weights are shared. Each microphone has independent feature,
 //! attention, depthwise convolution and prediction-network history.
 use crate::accelerator::{AudioDevice, attention};
+use crate::speculative::{Mode, Plan};
 use crate::timeline::Timeline;
 use anyhow::{Context, Result, ensure};
 use candle_core::{
@@ -164,6 +165,8 @@ impl Weights {
 }
 
 pub struct Engine {
+    speculation: Option<Plan>,
+    joiner: Option<crate::accelerator::Joiner>,
     weights: Weights,
     layers: Vec<Weights>,
     prompts: HashMap<String, usize>,
@@ -173,7 +176,12 @@ pub struct Engine {
 }
 
 impl Engine {
-    pub fn load(path: &Path, device: AudioDevice, packed_q8: bool) -> Result<Self> {
+    pub fn load(
+        path: &Path,
+        device: AudioDevice,
+        packed_q8: bool,
+        plan: Option<Plan>,
+    ) -> Result<Self> {
         let mut file = crate::gguf::Reader::open(path)?;
         let (layout, gg) = crate::gguf::Layout::read(&mut file)?;
         ensure!(layout.family == "rust-nemotron", "Expected Nemotron GGUF");
@@ -207,6 +215,27 @@ impl Engine {
             .get((4999 - LEFT - CHUNK_FRAMES + 1) * WIDTH..(4999 + CHUNK_FRAMES) * WIDTH)
             .context("Invalid positions")?;
         let mut loaded = HashSet::from(["encoder.pos_enc.pe".to_owned()]);
+        ensure!(
+            plan.as_ref()
+                .is_none_or(|p| matches!(p.mode, Mode::Blank { .. })),
+            "Expected blank speculation"
+        );
+        // Even single-frame GPU decoding benefits from reducing logits on device.
+        let joiner = if device != AudioDevice::Cpu {
+            let key = "joint.joint_net.2.weight";
+            let info = gg.tensor_infos.get(key).context("Missing joiner")?;
+            ensure!(
+                info.shape.dims() == [BLANK + 1, HIDDEN],
+                "Invalid joiner dimensions"
+            );
+            let packed = packed_q8 && info.ggml_dtype == GgmlDType::Q8_0;
+            let step = checkpoint.joiner("joint.joint_net.2", HIDDEN, BLANK + 1, packed)?;
+            loaded.insert(key.to_owned());
+            loaded.insert("joint.joint_net.2.bias".to_owned());
+            Some(step)
+        } else {
+            None
+        };
         if device_groups(device) {
             for (index, layer) in layers.iter_mut().enumerate() {
                 layer.load_groups(index, &gg, checkpoint.as_ref(), packed_q8, &mut loaded, pos)?;
@@ -267,6 +296,8 @@ impl Engine {
             .map(|i| 0.5 - 0.5 * (std::f32::consts::TAU * i as f32 / 399.).cos())
             .collect();
         Ok(Self {
+            speculation: plan,
+            joiner,
             weights,
             layers,
             vocab,
@@ -619,22 +650,64 @@ impl Stream {
         relu(&mut prompt);
         let projected = w.linear("prompt_kernel.2", &prompt)?;
         let encoded = w.linear("joint.enc", &projected)?;
-        for (index, row) in encoded.as_chunks::<HIDDEN>().0.iter().enumerate() {
-            let start = offset_samples + index * STEP;
-            for _ in 0..10 {
-                let mut joint = row.to_vec();
-                add(&mut joint, &self.predictor.projected, 1.);
+        let mut cursor = Cursor::default();
+        ensure!(
+            encoded.len() == count * HIDDEN,
+            "Invalid joiner frame count"
+        );
+        let limit = match e.speculation.as_ref().map(|p| &p.mode) {
+            Some(Mode::Blank { frames }) => *frames,
+            _ => 1,
+        };
+        while cursor.frame < count {
+            let index = cursor.frame;
+            // CPU quantized kernels may scan the whole head once per row.
+            // During label bursts, wait for a blank before looking ahead again.
+            let width = if e.joiner.is_none() && cursor.symbols > 0 {
+                1
+            } else {
+                limit
+            };
+            let end = count.min(index + width);
+            let audio = &encoded[index * HIDDEN..end * HIDDEN];
+            let ids = if let Some(step) = &e.joiner {
+                step(audio, &self.predictor.projected)?
+            } else {
+                let mut joint = audio.to_vec();
+                for row in joint.as_chunks_mut::<HIDDEN>().0 {
+                    add(row, &self.predictor.projected, 1.);
+                }
                 relu(&mut joint);
                 let logits = w.linear("joint.joint_net.2", &joint)?;
-                let (id, _) = logits
+                ensure!(
+                    logits.len() == (end - index) * (BLANK + 1),
+                    "Invalid joiner output"
+                );
+                logits
+                    .as_chunks::<{ BLANK + 1 }>()
+                    .0
                     .iter()
-                    .enumerate()
-                    .max_by(|a, b| a.1.total_cmp(b.1))
-                    .context("Empty logits")?;
-                if id == BLANK {
-                    break;
-                }
-                let piece = &e.vocab[id];
+                    .map(|row| {
+                        row.iter()
+                            .enumerate()
+                            .max_by(|a, b| a.1.total_cmp(b.1))
+                            .unwrap()
+                            .0
+                    })
+                    .collect()
+            };
+            let emitted = cursor.commit(&ids);
+            if let Some(plan) = &e.speculation {
+                let blanks = ids.iter().take_while(|&&id| id == BLANK).count();
+                plan.record(
+                    ids.len() - 1,
+                    blanks.min(ids.len() - 1),
+                    blanks + usize::from(emitted.is_some()),
+                );
+            }
+            if let Some((frame, id)) = emitted {
+                let start = offset_samples + frame * STEP;
+                let piece = e.vocab.get(id).context("Invalid token")?;
                 if !piece.starts_with('<') {
                     self.timeline.emit(
                         &piece.replace('▁', " "),
@@ -646,5 +719,51 @@ impl Stream {
             }
         }
         Ok(())
+    }
+}
+
+// Blank leaves the predictor unchanged, so one projection can verify
+// up to three proposed blanks plus the next target decision. The first
+// emitted label invalidates every subsequent prediction in this batch.
+#[derive(Default)]
+struct Cursor {
+    frame: usize,
+    symbols: usize,
+}
+
+impl Cursor {
+    fn commit(&mut self, ids: &[usize]) -> Option<(usize, usize)> {
+        for &id in ids {
+            if id == BLANK {
+                self.frame += 1;
+                self.symbols = 0;
+            } else {
+                let at = self.frame;
+                self.symbols += 1;
+                if self.symbols == 10 {
+                    self.frame += 1;
+                    self.symbols = 0;
+                }
+                return Some((at, id));
+            }
+        }
+        None
+    }
+}
+
+#[cfg(test)]
+mod speculative_tests {
+    use super::*;
+    #[test]
+    fn stale_suffix_never_advances_a_predictor() {
+        let mut c = Cursor::default();
+        assert_eq!(c.commit(&[BLANK, BLANK, 4, 9]), Some((2, 4)));
+        assert_eq!(c.frame, 2);
+        for _ in 0..9 {
+            assert_eq!(c.commit(&[3, 8]), Some((2, 3)));
+        }
+        assert_eq!((c.frame, c.symbols), (3, 0));
+        assert_eq!(c.commit(&[BLANK]), None);
+        assert_eq!(c.frame, 4);
     }
 }

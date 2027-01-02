@@ -36,6 +36,7 @@ pub fn catalog() -> Result<IndexMap<String, Bundle>> {
 }
 
 pub struct Entry {
+    pub speculation: Option<crate::speculative::Plan>,
     pub bundle: Bundle,
     pub checkpoint: Option<PathBuf>,
     pub device: crate::AudioDevice,
@@ -133,16 +134,16 @@ impl Entry {
                     &self.weights(&root)?,
                     self.device,
                     self.packing == crate::gguf::Packing::Q8,
+                    self.speculation.clone(),
                 )?,
             ))),
-            "rust-whisper" if self.is_gguf() => Ok(Model::Whisper(crate::whisper::Engine::gguf(
-                &self.weights(&root)?,
-                config.candle_device,
-                config
-                    .gguf
-                    .get(name)
-                    .and_then(crate::gguf::Spec::draft_config),
-            )?)),
+            "rust-whisper" if self.is_gguf() || self.speculation.is_some() => {
+                Ok(Model::Whisper(crate::whisper::Engine::native(
+                    &self.weights(&root)?,
+                    config.candle_device,
+                    self.speculation.clone(),
+                )?))
+            }
             "rust-whisper" => Ok(Model::Whisper(crate::whisper::Engine::load(
                 &root,
                 name,

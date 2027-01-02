@@ -265,7 +265,37 @@ impl<Q: xn::BackendQ<T = f32>> Linear<Q> {
     }
 }
 
+// A complete RNN-T joiner step. Keep the vocabulary-sized logits on
+// the backend, including bias and reduction. Return one ID per frame.
+pub type Joiner = Box<dyn Fn(&[f32], &[f32]) -> Result<Vec<usize>> + Send + Sync>;
+
+fn joiner<Q: xn::BackendQ<T = f32>>(
+    path: xn::nn::Path<Q::B>,
+    width: usize,
+    vocab: usize,
+) -> Result<Joiner> {
+    let projection = Linear::<Q>::load(path.clone(), width, vocab)?;
+    let device = path.device().clone();
+    Ok(Box::new(move |audio, prediction| {
+        ensure!(
+            prediction.len() == width && !audio.is_empty() && audio.len().is_multiple_of(width),
+            "Invalid joiner inputs"
+        );
+        let count = audio.len() / width;
+        let audio = xn::Tensor::from_vec(audio.to_vec(), (count, width), &device)?;
+        let pred = xn::Tensor::from_vec(prediction.to_vec(), (width,), &device)?;
+        let states = audio.broadcast_add(&pred)?.relu()?;
+        let ids = projection.apply(&states)?.argmax(1)?.to_vec()?;
+        ensure!(
+            ids.len() == count && ids.iter().all(|&id| (id as usize) < vocab),
+            "Invalid joiner prediction"
+        );
+        Ok(ids.into_iter().map(|id| id as usize).collect())
+    }))
+}
+
 pub trait Checkpoint {
+    fn joiner(&self, name: &str, width: usize, vocab: usize, packed: bool) -> Result<Joiner>;
     fn attention(
         &self,
         name: &str,
@@ -284,6 +314,15 @@ struct Weights<Q: xn::BackendQ> {
 }
 
 impl<Q: xn::BackendQ<T = f32>> Checkpoint for Weights<Q> {
+    fn joiner(&self, name: &str, width: usize, vocab: usize, packed: bool) -> Result<Joiner> {
+        let path = self.root.pp(name);
+        if packed {
+            joiner::<Q>(path, width, vocab)
+        } else {
+            joiner::<xn::Unquantized<f32, Q::B>>(path, width, vocab)
+        }
+    }
+
     fn attention(
         &self,
         name: &str,
@@ -541,6 +580,22 @@ mod tests {
         )?;
         file.set_position(0);
         let weights = hw.for_weights(packed)?.checkpoint(packed, file)?;
+        let joint = weights.joiner("ff.linear1", 64, 64, packed)?;
+        for rows in 1..=4 {
+            let mut x = vec![-3.; rows * 64];
+            let mut pred = vec![0.; 64];
+            pred[7] = 5.;
+            for i in 0..rows {
+                x[i * 64 + i] = if i == 0 { 1. } else { 3. };
+            }
+            let ids = joint(&x, &pred)?;
+            assert_eq!(
+                ids,
+                (0..rows)
+                    .map(|i| if i == 0 { 7 } else { i })
+                    .collect::<Vec<_>>()
+            );
+        }
         check_attention(weights.as_ref())?;
         let ff = weights.feed_forward("ff", 64, 64)?;
         let qkv = weights.qkv("attn", 64)?;

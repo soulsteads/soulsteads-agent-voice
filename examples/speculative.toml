@@ -1,0 +1,18 @@
+# Install only the models you plan to use. Remove a section to disable it.
+# With the onnx feature, prefix built-in model IDs here with rust-.
+candle_device = "cpu"  # Whisper also supports cuda or metal
+audio_device = "cpu"   # Nemotron also supports cuda, vulkan, webgpu or metal
+
+# Reuse repeated phrases within a single Whisper window. No extra weights.
+[speculative."whisper-tiny.en-gguf-q80"]
+lookup_ngram = 2
+draft_tokens = 4
+
+# Or pair a target with another local model using the same tokenizer.
+[speculative."whisper-tiny.en"]
+draft_model = "whisper-tiny.en-gguf-q40"
+draft_tokens = 3
+
+# Check up to four frames inside the current streaming chunk.
+[speculative."nemotron-3.5-asr-streaming-0.6b"]
+blank_frames = 4

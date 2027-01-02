@@ -61,6 +61,17 @@ VOICE_TEST_AUDIO_DEVICE=cuda cargo test --release --locked --features audio-cuda
   --bin soulsteads-voice streaming_speech_q4k -- --ignored --nocapture
 ```
 
+## Compare speculative and greedy decoding
+
+Install Piper, `whisper-tiny.en-gguf-q80`, `whisper-tiny.en-gguf-q40` and `nemotron-3.5-asr-streaming-0.6b`. These tests compare generated text on a repeated phrase and compare Nemotron words and segments with fragmented PCM. They also require accepted proposals and fewer target passes than committed decisions.
+
+```sh
+cargo test --release --locked --bin soulsteads-voice -- --ignored --nocapture --test-threads=1 \
+  whisper_gguf_draft_round_trip nemotron_speculative_matches_greedy
+```
+
+For Whisper, set `VOICE_TEST_CANDLE_DEVICE=cuda` with `--features candle-cuda` or `VOICE_TEST_CANDLE_DEVICE=metal` with `--features metal`. For Nemotron use the hardware device flags below. Both tests default to CPU. Use the [example configuration](../examples/speculative.toml) to compare warm requests on your own recordings.
+
 ## Verify streaming on a device
 
 To require hardware in the two streaming tests, preinstall Nemotron, Piper, Whisper Tiny English, Phonon and Pocket TTS in `VOICE_TEST_MODEL_DIR`, then run the following tests.

@@ -31,9 +31,6 @@ impl Spec {
             .as_deref()
             .map(|path| (path, self.draft_tokens.unwrap_or(4)))
     }
-    pub fn draft_width(&self) -> Option<usize> {
-        self.draft_config().map(|(_, width)| width)
-    }
 }
 
 mod encoding;
@@ -295,7 +292,7 @@ pub fn register(
                 .join(" / ")
         );
         if layout.family == "rust-whisper" {
-            let config = crate::whisper::gguf_config(&spec.path)?;
+            let config = crate::whisper::checkpoint_config(&spec.path)?;
             b.language_hints.clear();
             if config.vocab_size < 51865 {
                 b.language_hints.push("en".into());
@@ -380,7 +377,14 @@ mod tests {
         };
         let draft = format!("draft = '{}/draft/model.gguf'", dir.path().display());
         let app = service(&draft)?;
-        assert_eq!(app.config.gguf["assisted"].draft_width(), Some(4));
+        assert_eq!(
+            app.models["assisted"]
+                .speculation
+                .as_ref()
+                .unwrap()
+                .draft_width(),
+            Some(4)
+        );
         assert!(service("draft_tokens = 1").is_err());
         for count in [0, 9] {
             assert!(service(&format!("{draft}\ndraft_tokens = {count}")).is_err());

@@ -167,6 +167,10 @@ function renderList() {
 const details = $("#details");
 $("#close").onclick = () => details.close();
 function showDetails(m) {
+  const spec = m.speculative;
+  const mode = spec?.method === "rnnt_blank" ? `Blank prediction · up to ${spec.blank_frames} frames`
+    : spec?.method === "whisper_lookup" ? `Match ${spec.lookup_ngram} tokens · draft up to ${spec.draft_tokens}`
+    : m.draft_tokens ? `Up to ${m.draft_tokens} draft tokens` : null;
   const status = m.configured ? "Configured" : m.installed ? "Installed" : "Available";
   const rows = [
     ["Model ID", m.id],
@@ -179,7 +183,10 @@ function showDetails(m) {
     ["Audio device", m.audio_device?.toUpperCase()],
     ["Q4_K projections", m.packed_q4k == null ? null : m.packed_q4k ? "Packed" : "Not packed"],
     ["Q8_0 projections", m.packed_q4k != null || m.packed_q8 == null ? null : m.packed_q8 ? "Packed" : "Not packed"],
-    ["Speculative decoding", m.draft_tokens ? `Up to ${m.draft_tokens} draft tokens` : null],
+    ["Speculative decoding", mode],
+    ["Draft weights", spec?.draft_ready === false ? "Missing" : null],
+    ["Accepted proposals", spec?.proposed ? `${spec.accepted} of ${spec.proposed} (${Math.round(100 * spec.accepted / spec.proposed)}%)` : null],
+    ["Target passes", spec?.target_passes],
     ["Timestamps", m.timestamps ? (m.diarization ? "Words, segments and speaker labels" : "Word and segment estimates") : null],
     ["Named voices", m.voices?.join(", ")],
     ["Streaming output", m.streaming_pcm ? "24 kHz mono PCM16 · speed 1" : null],

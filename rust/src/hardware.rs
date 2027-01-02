@@ -326,6 +326,16 @@ fn gguf_sizes(
 
 pub fn inventory(app: &crate::Service, probe: bool) -> Value {
     let mut result = report(probe);
+    result["speculative"] = app
+        .models
+        .iter()
+        .filter_map(|(id, m)| {
+            let mut value = m.speculation.as_ref()?.report();
+            value["device"] = json!(m.compute_device(&app.config));
+            Some((id.clone(), value))
+        })
+        .collect::<serde_json::Map<_, _>>()
+        .into();
     let mut models = serde_json::Map::new();
     for (name, entry) in &app.models {
         if !entry.is_gguf() || !app.installed(entry) {
