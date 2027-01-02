@@ -264,7 +264,9 @@ function vadValues() {
   return Object.fromEntries([...document.querySelectorAll("[data-vad]")].map(input =>
     [input.dataset.vad, input.value === "" ? null : input.valueAsNumber]));
 }
+let vadRevision = 0;
 function showVadConfig() {
+  vadRevision++;
   $("#vad-report").textContent = "";
   $("#vad-toml").textContent = ["[vad]", ...Object.entries(vadValues())
     .filter(([,value])=>value !== null).map(([key,value])=>key+" = "+value)].join("\n");
@@ -281,6 +283,7 @@ $("#recognize").elements.file.onchange = showVadConfig;
 $("#vad-preview").onclick = async () => {
   const form = $("#recognize");
   if (!form.reportValidity()) return;
+  const revision = vadRevision;
   const body = new FormData();
   body.set("file",form.elements.file.files[0]);
   body.set("vad",JSON.stringify(vadValues()));
@@ -289,6 +292,7 @@ $("#vad-preview").onclick = async () => {
   $("#vad-preview").disabled = true;
   try {
     const r = await (await request("/api/vad/preview",{method:"POST",headers:{"X-Agent-Voice":"library"},body})).json();
+    if (revision !== vadRevision) return;
     const time = ms => ms === null ? "none" : ms+" ms";
     report.textContent = [
       r.turns+" speech segment"+(r.turns===1?"":"s"),
@@ -296,7 +300,7 @@ $("#vad-preview").onclick = async () => {
       "First interruption "+(r.vad.interrupt_ms===0?"disabled":time(r.interruption_ms)),
       "Kept "+time(r.retained_ms)+" of "+time(r.duration_ms)
     ].join(" · ");
-  } catch (e) { report.textContent = e.message; }
+  } catch (e) { if (revision === vadRevision) report.textContent = e.message; }
   finally { $("#vad-preview").disabled = false; }
 };
 
@@ -330,8 +334,15 @@ async function refresh() {
       for (const [id,job] of Object.entries(next.jobs)) {
         if (busy(data.jobs[id]) && !busy(job)) notify(job.error || model(id).title+" installed.");
       }
-      if (data.defaults.tts !== next.defaults.tts) $("#synthesize").elements.voice.value = "";
-      if (data.defaults.stt !== next.defaults.stt) $("#recognize").elements.language.value = "";
+      if (data.defaults.tts !== next.defaults.tts) {
+        $("#synthesize").elements.voice.value = "";
+        clearPlayground.tts();
+        if ($("#recognize").elements.agent.value) clearPlayground.stt();
+      }
+      if (data.defaults.stt !== next.defaults.stt) {
+        $("#recognize").elements.language.value = "";
+        clearPlayground.stt();
+      }
     }
     if (JSON.stringify(data?.agents) !== JSON.stringify(next.agents)) {
       const agents = Object.entries(next.agents || {});
@@ -401,12 +412,41 @@ document.addEventListener("click", e => {
     change(action,id).finally(() => button.disabled = false);
   }
 });
+const clearPlayground = {};
 for (const [id,key] of [["recognize","stt"],["synthesize","tts"]]) {
   const form = $("#"+id);
   const result = form.querySelector("output");
   const submit = form.querySelector("button:not([type=button])");
   const player = form.querySelector("audio");
+  const save = form.querySelector("#save-transcript");
+  let revision = 0;
+  function clearOutput() {
+    revision++;
+    result.textContent = "";
+    if (save) {
+      if (save.href) URL.revokeObjectURL(save.href);
+      save.removeAttribute("href");
+      save.hidden = true;
+    }
+    player.hidden = true;
+    if (player.src) {
+      player.pause();
+      URL.revokeObjectURL(player.src);
+      player.removeAttribute("src");
+      player.load();
+    }
+  }
+  clearPlayground[key] = clearOutput;
+  form.addEventListener("input", event => {
+    if (event.target.hasAttribute("data-vad") && !$("#vad-enable").checked) return;
+    clearOutput();
+  });
   if (key === "stt") {
+    // Only validate detection parameters when the request will use them.
+    form.noValidate = true;
+    $("#vad-reset").addEventListener("click", () => {
+      if ($("#vad-enable").checked) clearOutput();
+    });
     form.elements.agent.onchange = () => {
       updateTiming();
       submit.textContent = form.elements.agent.value ? "Send to agent" : "Transcribe";
@@ -414,24 +454,27 @@ for (const [id,key] of [["recognize","stt"],["synthesize","tts"]]) {
   }
   form.onsubmit = async e => {
     e.preventDefault();
+    if (submit.disabled) return;
+    if (key === "stt") {
+      const invalid = Array.from(form.elements).find(field =>
+        field.willValidate && !field.validity.valid &&
+        (!field.hasAttribute("data-vad") || $("#vad-enable").checked));
+      if (invalid) {
+        if (invalid.hasAttribute("data-vad")) $("#vad-panel").open = true;
+        invalid.reportValidity();
+        return;
+      }
+    }
     const selected = data?.defaults[key];
     if (!selected) return notify("Choose a model first.");
+    clearOutput();
+    const submitted = revision;
     submit.disabled = true;
     result.textContent = "Running "+model(selected).title+"…";
     const body = new FormData(form);
-    player.hidden = true;
-    player.pause();
-    if (player.src) {
-      URL.revokeObjectURL(player.src);
-      player.removeAttribute("src");
-    }
     body.set("model",selected);
     try {
       if (key === "stt") {
-        const save = $("#save-transcript");
-        if (save.href) URL.revokeObjectURL(save.href);
-        save.removeAttribute("href");
-        save.hidden = true;
         if ($("#vad-enable").checked) body.set("vad",JSON.stringify(vadValues()));
         if (!body.get("language").trim()) body.delete("language");
         if (body.get("agent")) {
@@ -441,7 +484,9 @@ for (const [id,key] of [["recognize","stt"],["synthesize","tts"]]) {
           body.set("tts_model", data.defaults.tts);
           result.textContent = "Waiting for "+body.get("agent")+"…";
           const res = await request("/v1/voice/turns",{method:"POST",body});
-          player.src = URL.createObjectURL(await res.blob());
+          const audio = await res.blob();
+          if (submitted !== revision) return;
+          player.src = URL.createObjectURL(audio);
           player.hidden = false;
           result.textContent = "Reply from "+body.get("agent");
           return;
@@ -460,6 +505,7 @@ for (const [id,key] of [["recognize","stt"],["synthesize","tts"]]) {
         if (format === "json") transcript = (await res.json()).text;
         else if (format === "verbose_json") transcript = JSON.stringify(await res.json(),null,2);
         else transcript = await res.text();
+        if (submitted !== revision) return;
         result.textContent = transcript || "No speech detected.";
         if (transcript) {
           save.href = URL.createObjectURL(new Blob([transcript],{type:"text/plain;charset=utf-8"}));
@@ -472,11 +518,13 @@ for (const [id,key] of [["recognize","stt"],["synthesize","tts"]]) {
         body.set("response_format","wav");
         const res = await request("/v1/audio/speech",{method:"POST",
           headers:{"Content-Type":"application/json"},body:JSON.stringify(Object.fromEntries(body))});
-        player.src = URL.createObjectURL(await res.blob());
+        const audio = await res.blob();
+        if (submitted !== revision) return;
+        player.src = URL.createObjectURL(audio);
         player.hidden = false;
         result.textContent = "";
       }
-    } catch (error) { result.textContent = error.message; }
+    } catch (error) { if (submitted === revision) result.textContent = error.message; }
     finally { submit.disabled = false; refresh(); }
   };
 }
