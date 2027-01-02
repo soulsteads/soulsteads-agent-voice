@@ -41,7 +41,7 @@ Open **[http://127.0.0.1:8765](http://127.0.0.1:8765)** on the server machine. T
 2. Choose **Use model** or switch the active pair at the top. Selecting a model name shows its API ID, runtime support and file checksums. **Unload from memory** releases an idle model in the running process. Files stay installed and reload on the next request.
 3. In **Playground**, generate and play speech or upload an audio file for transcription. Choose an optional [agent](#talk-to-soulsteads-harness) to hear a spoken reply.
 
-The default catalog includes ten Whisper checkpoints, English Wav2Vec2 Base 960h, NVIDIA Nemotron 3.5 ASR Streaming 0.6B, Piper, Phonon, Pocket TTS and, on Unix, Qwen3-ASR 0.6B. The optional ONNX build adds 26 ASR and 24 TTS presets. Additional configured adapters appear alongside them. Review server destinations before selecting one, since it will receive your audio or text. The library does not test adapter readiness or install external GPU runtimes.
+The default catalog includes ten Safetensors and five GGUF Whisper checkpoints, English Wav2Vec2 Base 960h, NVIDIA Nemotron 3.5 ASR Streaming 0.6B, Piper, Phonon, Pocket TTS and, on Unix, Qwen3-ASR 0.6B. The optional ONNX build adds 26 ASR and 24 TTS presets. Additional configured adapters appear alongside them. Review server destinations before selecting one, since it will receive your audio or text. The library does not test adapter readiness or install external GPU runtimes.
 
 ### How switching works
 
@@ -127,9 +127,14 @@ The [Rust catalog](assets/rust-models.json) runs on CPU by default. See [native 
 | `whisper-medium` | `whisper-medium.en` | 3.06 GB |
 | `whisper-large-v3` | — | 3.09 GB |
 | `whisper-large-v3-turbo` | — | 1.62 GB |
+| — | `whisper-tiny.en-gguf-q40` | 26 MB |
+| — | `whisper-tiny.en-gguf-q80` | 44 MB |
+| `whisper-large-v3-turbo-gguf-q40` | — | 466 MB |
+| `whisper-large-v3-turbo-gguf-q41` | — | 516 MB |
+| `whisper-large-v3-turbo-gguf-q80` | — | 867 MB |
 | — | [`wav2vec2-base-960h`](https://huggingface.co/facebook/wav2vec2-base-960h) | 378 MB |
 
-Whisper uses OpenAI Safetensors weights. Both large-v3 variants accept the Cantonese hint `yue`. Meta's Wav2Vec2 Base 960h uses greedy CTC decoding with overlapping audio windows. Expect uppercase English without automatic punctuation or word correction. Omit `language` or send `en` for English-only checkpoints.
+Whisper IDs with `gguf` use [Candle Tiny English](https://huggingface.co/lmz/candle-whisper) or [Oxide Lab Turbo](https://huggingface.co/oxide-lab/whisper-large-v3-turbo-GGUF) weights. The other Whisper IDs use OpenAI Safetensors. Both large-v3 variants accept the Cantonese hint `yue`. Meta's Wav2Vec2 Base 960h uses greedy CTC decoding with overlapping audio windows. Expect uppercase English without automatic punctuation or word correction. Omit `language` or send `en` for English-only checkpoints.
 
 `piper` reads Lessac's VITS weights directly from the ONNX file with a Rust reader and uses CMUdict for pronunciation. The ONNX file is a weight container. No native runtime is loaded for this implementation. Models are lazy-loaded and remain resident until unloaded. Check each model's license before deployment or redistribution.
 
@@ -283,13 +288,44 @@ Register trusted files at startup using [examples/gguf.toml](examples/gguf.toml)
 
 | Checkpoint layout | Companion files | Device behavior |
 | --- | --- | --- |
-| NVIDIA Nemotron 3.5 ASR Streaming 0.6B Q8_0 | Self-contained GGUF with embedded RNN-T vocabulary and prompts | Q8_0 matrix projections on supported devices. CUDA, Vulkan and WebGPU also run attention and keep its per-stream key/value cache on the device. |
-| Gradium Phonon 31M English Q8_0 or Q4_K | `config.json`, `tokenizer.json`, `default-voice.safetensors` | CPU and CUDA keep Q8_0 and Q4_K projections packed. Vulkan, WebGPU and Metal run Q8_0 projections and expand Q4_K at load time. |
+| Whisper with Candle tensor names (`model.encoder.*`, `model.decoder.*`) | `config.json`, `tokenizer.json` | Uses `candle_device` on CPU, CUDA or Metal. Optional [speculative decoding](#speculative-decoding-for-whisper). |
+| NVIDIA Nemotron 3.5 ASR Streaming 0.6B | Self-contained GGUF with embedded RNN-T vocabulary and prompts | Q8_0 matrix projections on supported devices. CUDA, Vulkan and WebGPU also run attention and keep its per-stream key/value cache on the device. |
+| Gradium Phonon 31M English | `config.json`, `tokenizer.json`, `default-voice.safetensors` | CPU and CUDA keep Q8_0 and Q4_K projections packed. Vulkan, WebGPU and Metal run Q8_0 projections and expand Q4_K at load time. |
 | Kyutai Pocket TTS English, six-layer flow LM | `tokenizer.json`, `alba.safetensors`, `marius.safetensors` | Packed Q8_0 on all supported devices and packed Q4_K on CPU and CUDA. Voice caches use FP32. |
 
 GGUF describes the container. The engine still needs matching tensor names, shapes, tokenization and model architecture. Startup rejects unknown layouts, incomplete tensor data and missing companion files. Use verified files from a trusted source. Local registrations bypass the catalog downloader and its checksum verification.
 
-To create a Pocket GGUF from the installed English bundle, run this Rust example. The default writes `pocket-tts.q8.gguf`. Use `--quant q4k` for `pocket-tts.q4k.gguf`. Both forms quantize only the flow transformer projections and preserve the original files. Adjust the directory if you changed `model_dir`.
+#### GGUF tensor formats
+
+Voice reads single-file, little-endian GGUF v1–v3 for the four layouts above. File labels such as `Q4_K_M` and `Q4_K_S` describe recipes. The reader checks the type of each tensor independently. Split checkpoints, legacy whisper.cpp GGML files (including renamed `.gguf` files), retired type IDs and unrecognized architectures are unsupported.
+
+| Storage | Supported tensor types |
+| --- | --- |
+| Floating point | F64, F32, F16, BF16, F8_E4M3 |
+| Integer | I64, I32, I16, I8 |
+| Block quantization | Q1_0, Q2_0, Q4_0, Q4_1, Q5_0, Q5_1, Q8_0, Q8_1 |
+| K-quants | Q2_K, Q3_K, Q4_K, Q5_K, Q6_K, Q8_K |
+| IQ | IQ1_S, IQ1_M, IQ2_XXS, IQ2_XS, IQ2_S, IQ3_XXS, IQ3_S, IQ4_NL, IQ4_XS |
+| Ternary and FP4 | TQ1_0, TQ2_0, PTQ1_0, MXFP4, NVFP4 |
+
+The `hardware` command lists the original `tensor_types` and the number of `translated_tensors` per installed GGUF. For types outside the shared Candle and xn loader support, the Rust reader converts blocks to FP32 as requested, leaving the file unchanged. A Whisper checkpoint with any translated tensors loads entirely in FP32. Allow extra RAM or VRAM for expanded weights. The count describes file conversion, independent of the device's packed kernels.
+
+#### Speculative decoding for Whisper
+
+A draft model proposes tokens and the target verifies them together, correcting the first disagreement. To try this with Tiny English, install both checkpoints and edit the paths in [whisper-draft.toml](examples/whisper-draft.toml) to match your cache.
+
+```sh
+soulsteads-voice install whisper-tiny.en-gguf-q80 whisper-tiny.en-gguf-q40
+soulsteads-voice --config examples/whisper-draft.toml serve
+```
+
+Send `model=assisted-whisper` to `/v1/audio/transcriptions`. Compare it with `whisper-tiny.en-gguf-q80` alone on the same audio. The example uses two Tiny networks with different weight precision. In local CPU testing this increased latency. Both encoders run and both models occupy memory. A smaller, accurate draft is preferable.
+
+Set `draft` to a different Whisper GGUF with identical tokenizer JSON, vocabulary size and mel bins, and at least as much decoder context. `draft_tokens` ranges from 1 to 8 and defaults to 4. The model library and `/v1/models` show this limit. Omit both settings to disable speculation. This feature applies only to Whisper GGUF.
+
+#### Convert Pocket TTS
+
+To create a Pocket GGUF from the installed English bundle, run this Rust example. The default writes `pocket-tts.q8.gguf`. Pass `--quant` with `q8`, `q4_0`, `q4_1`, `q5_0`, `q5_1`, `q2k`, `q3k`, `q4k`, `q5k` or `q6k`. All options quantize only the flow transformer projections and preserve the original files. Adjust the directory if you changed `model_dir`.
 
 ```sh
 cargo run --release --locked --example pocket_gguf -- "$HOME/.cache/agent-voice/rust-pocket-tts" --quant q4k
@@ -301,7 +337,7 @@ Register the resulting path under `[gguf.pocket-local]` in your TOML. Use `souls
 
 By default, Nemotron, Phonon and Pocket TTS keep eligible Q8_0 linear layers packed on CPU, CUDA, Vulkan, Metal and WebGPU. Nemotron still computes audio features, maintains the convolution and prediction histories and searches the RNN-T vocabulary on CPU. The speech codecs and voice caches remain in floating point.
 
-Phonon and Pocket TTS use packed GGUF weights when all flow transformer projections share a supported quantization and each row holds whole blocks. A mixed flow transformer runs in floating point to preserve dense weights. For packed Phonon Q4_K on CUDA, Phonon Q8 on Vulkan and Metal, Phonon on WebGPU, and Pocket on all GPU backends, Voice caches the speaker prefix, processes the text and first generation token together and reads each PCM frame and its stop signal in a single transfer. CUDA and Metal split long Q8_0 Pocket prompts into groups of at most 16 rows to avoid temporarily expanding weights. The same limit applies to Phonon Q8 on Metal. Phonon Q8 on CUDA keeps the ptts BF16 engine and its separate codec stream.
+On CPU, Nemotron can also keep individual Q4_0, Q4_1, Q5_0, Q5_1, Q2_K, Q3_K, Q5_K and Q6_K projections packed. Phonon and Pocket TTS can mix those eight formats on CPU when every flow transformer projection uses one of them. The Q8_0 and Q4_K paths require uniform flow projections. Other mixtures expand to floating point. For packed Phonon Q4_K on CUDA, Phonon Q8 on Vulkan and Metal, Phonon on WebGPU, and Pocket on all GPU backends, Voice caches the speaker prefix, processes the text and first generation token together and reads each PCM frame and its stop signal in a single transfer. CUDA and Metal split long Q8_0 Pocket prompts into groups of at most 16 rows to avoid temporarily expanding weights. The same limit applies to Phonon Q8 on Metal. Phonon Q8 on CUDA keeps the ptts BF16 engine and its separate codec stream.
 
 The Rust `audio-cuda` backend compiles a Q4_K device kernel with `nvcc`. It uploads each 144-byte GGUF block unchanged and decodes its 256 weights during multiplication. The kernel handles a single audio step or up to four prompt rows per warp. Activations stay in FP32 on the same CUDA stream. The 24 projection matrices occupy 10.125 MiB for Phonon and 40.5 MiB for English Pocket TTS, compared with 72 MiB and 288 MiB in FP32. These figures cover only the projection weights.
 
@@ -363,7 +399,7 @@ Run `soulsteads-voice hardware` for a JSON list of compiled backends. Adding `--
 
 A `device` inside a `[gguf.name]` section overrides `audio_device`. The `webgpu` device supports Phonon Q8_0 and Q4_K, including explicit overrides for registered checkpoints. Set `XN_WEBGPU_DEVICE` to select a raw adapter index. The model library and `GET /v1/models` show the effective backend. Drivers initialize on model load, automatic selection or explicit probe.
 
-Whisper uses Mercury on CPU and Candle’s greedy text decoder on CUDA and Metal. These decoders can produce different transcripts. Piper and Qwen3-ASR remain on CPU. Sherpa uses `provider`.
+Safetensors Whisper uses Mercury on CPU and Candle’s greedy text decoder on CUDA and Metal. GGUF Whisper uses Candle on all three devices. These decoders can produce different transcripts. Piper and Qwen3-ASR remain on CPU. Sherpa uses `provider`.
 
 ### Native CUDA and Vulkan audio
 
@@ -378,7 +414,7 @@ audio_device = "vulkan"
 | --- | --- |
 | `cargo build --locked --release --features vulkan` | Vulkan SDK with `glslc` on PATH at build time, Vulkan loader and a compute driver at runtime |
 | `cargo build --locked --release --features audio-cuda` | NVIDIA CUDA Toolkit with `nvcc`, CUDA driver, cuBLAS and cuRAND. Use an Ampere or newer GPU for Phonon BF16. Set `CUDA_COMPUTE_CAP=80` for a build targeting SM 8.0 without a visible GPU. |
-| `cargo build --locked --release --features candle-cuda` | NVIDIA CUDA Toolkit with `nvcc`, CUDA driver, CUDA runtime, cuBLAS and cuRAND. Whisper and Wav2Vec2 run in FP32. Plan for additional RAM and VRAM beyond the download size. |
+| `cargo build --locked --release --features candle-cuda` | NVIDIA CUDA Toolkit with `nvcc`, CUDA driver, CUDA runtime, cuBLAS and cuRAND. Safetensors Whisper and Wav2Vec2 run in FP32. Plan for additional RAM and VRAM beyond the download size. |
 | `cargo build --locked --release --features candle-cuda,candle-tts` | Same toolkit, plus a BF16-capable GPU for speech synthesis. |
 | `cargo build --locked --release --features audio-cuda,vulkan` | Both toolchains. Select the device through TOML. |
 
@@ -545,6 +581,12 @@ cargo clippy --locked --all-targets -- -D warnings
 cargo test --locked --all-features
 # On the corresponding driver and device
 cargo test --locked --features webgpu webgpu_projection -- --ignored
+# With both GGUF Tiny English presets, Turbo Q4_0 and Piper installed
+cargo test --release --locked --bin soulsteads-voice -- --ignored whisper_gguf_draft_round_trip whisper_turbo_gguf_round_trip
+
+# With Phonon Q8, converted Pocket Q5_K and Whisper Tiny English installed
+cargo test --release --locked streaming_speech_mixed_gguf -- --ignored
+
 # With Phonon Q8, Pocket TTS and Whisper Tiny English installed
 cargo test --release --locked --features webgpu streaming_speech_webgpu -- --ignored --nocapture
 cargo test --locked --features metal metal_projection -- --ignored

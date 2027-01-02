@@ -293,7 +293,10 @@ impl Service {
                     .split_whitespace()
                     .map(String::from)
                     .collect();
-                if name.ends_with("whisper-large-v3-turbo") || name.ends_with("whisper-large-v3") {
+                if b.directory.starts_with("rust-whisper-large-v3-turbo-gguf-")
+                    || name.ends_with("whisper-large-v3-turbo")
+                    || name.ends_with("whisper-large-v3")
+                {
                     b.language_hints.push("yue".into());
                 }
             }
@@ -339,7 +342,13 @@ impl Service {
                 &b.family,
                 packing,
             );
-            let packing = packing.for_device(device);
+            let packing = if device == AudioDevice::Cpu
+                && layouts.get(&name).is_some_and(|layout| layout.cpu_blocks)
+            {
+                Packing::CpuBlocks
+            } else {
+                packing.for_device(device)
+            };
             models.insert(
                 name,
                 Entry {
@@ -482,6 +491,9 @@ async fn models(State(app): State<App>) -> Json<Value> {
         }
         if entry.is_gguf() {
             item["format"] = json!("gguf");
+            if let Some(width) = app.config.gguf.get(name).and_then(gguf::Spec::draft_width) {
+                item["draft_tokens"] = json!(width);
+            }
             if let Some(enabled) = entry.q8_policy() {
                 item["packed_q8"] = json!(enabled);
             }

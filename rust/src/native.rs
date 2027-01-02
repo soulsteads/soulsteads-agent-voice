@@ -129,6 +129,14 @@ impl Entry {
                     self.packing == crate::gguf::Packing::Q8,
                 )?,
             ))),
+            "rust-whisper" if self.is_gguf() => Ok(Model::Whisper(crate::whisper::Engine::gguf(
+                &self.weights(&root)?,
+                config.candle_device,
+                config
+                    .gguf
+                    .get(name)
+                    .and_then(crate::gguf::Spec::draft_config),
+            )?)),
             "rust-whisper" => Ok(Model::Whisper(crate::whisper::Engine::load(
                 &root,
                 name,
@@ -273,7 +281,7 @@ mod tests {
         let entries = catalog()?;
         assert_eq!(
             entries.len(),
-            16 + usize::from(cfg!(unix))
+            21 + usize::from(cfg!(unix))
                 + usize::from(cfg!(feature = "candle-tts"))
                 + if cfg!(feature = "onnx") { 50 } else { 0 }
         );

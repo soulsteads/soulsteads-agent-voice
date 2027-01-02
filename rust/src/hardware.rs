@@ -25,7 +25,9 @@ fn probe_q8(hw: &Hardware) -> Result<()> {
     let mut file = std::io::Cursor::new(Vec::new());
     gguf_file::write(&mut file, &[], &[("projection.weight", &packed)])?;
     file.set_position(0);
-    let weight = hw.checkpoint(true, file)?.q8("projection", 8, 64)?;
+    let weight = hw
+        .checkpoint(true, file)?
+        .packed_linear("projection", 8, 64)?;
     for frames in [1, 4, 17] {
         let x: Vec<f32> = (0..frames * 64)
             .map(|i| if i % 64 == i / 64 { 1. } else { 0. })
@@ -179,7 +181,7 @@ fn audio_probe(device: AudioDevice, packed: Packing) -> Result<String> {
             #[allow(unreachable_patterns)]
             _ => anyhow::bail!("Device has no packed Q4_K kernel"),
         },
-        Packing::Dense => (),
+        Packing::Dense | Packing::CpuBlocks => (),
     }
     Ok(match hw {
         Hardware::Cpu => "CPU".into(),
@@ -282,8 +284,13 @@ fn gguf_sizes(
     row: &mut Value,
 ) -> Result<()> {
     use candle_core::quantized::GgmlDType;
-    let mut file = std::io::BufReader::new(std::fs::File::open(path)?);
+    let mut file = crate::gguf::Reader::open(path)?;
     let (layout, gg) = crate::gguf::Layout::read(&mut file)?;
+    row["tensor_types"] = json!(layout.formats);
+    row["translated_tensors"] = json!(file.translated_count());
+    if layout.family == "rust-whisper" {
+        return Ok(());
+    }
     if layout.family == "rust-nemotron" {
         let (layers, bytes) = crate::nemotron::attention_memory(&gg, device, packed);
         row["attention"] = json!({"gpu_layers": layers, "gpu_kv_bytes_per_stream": bytes});
@@ -324,7 +331,10 @@ pub fn inventory(app: &crate::Service, probe: bool) -> Value {
         if !entry.is_gguf() || !app.installed(entry) {
             continue;
         }
-        let mut row = json!({"device":entry.device});
+        let mut row = json!({"device":entry.compute_device(&app.config)});
+        if entry.packing == Packing::CpuBlocks {
+            row["packed_runtime"] = json!("xn-cpu");
+        }
         if let Some(enabled) = entry.q8_policy() {
             row["packed_q8"] = json!(enabled);
             if let Some(q4k) = entry.q4k_policy() {
@@ -333,12 +343,18 @@ pub fn inventory(app: &crate::Service, probe: bool) -> Value {
             if enabled && entry.device == AudioDevice::Vulkan {
                 row["packed_runtime"] = json!("wgpu-vulkan");
             }
+        }
+        if entry.q8_policy().is_some() || entry.bundle.family == "rust-whisper" {
             let root = app.config.model_dir.join(&entry.bundle.directory);
-            if let Err(e) = entry
-                .weights(&root)
-                .and_then(|p| gguf_sizes(&p, entry.device, enabled, &mut row))
-            {
-                row[if entry.q4k { "q4_k" } else { "q8_0" }] = json!({"error": e.to_string()});
+            if let Err(e) = entry.weights(&root).and_then(|p| {
+                gguf_sizes(
+                    &p,
+                    entry.device,
+                    entry.q8_policy().unwrap_or(false),
+                    &mut row,
+                )
+            }) {
+                row["error"] = json!(e.to_string());
             }
         }
         models.insert(name.clone(), row);

@@ -1,4 +1,4 @@
-//! Convert the installed English Pocket TTS weights to a local Q8_0 or Q4_K GGUF.
+//! Convert the installed English Pocket TTS weights to a local GGUF.
 //! The tokenizer and voice presets remain next to the converted file.
 use anyhow::{Result, ensure};
 use candle_core::{
@@ -14,8 +14,21 @@ use std::{
 
 #[derive(Clone, Copy, ValueEnum)]
 enum Quant {
+    #[value(alias = "q8_0")]
     Q8,
+    #[value(name = "q4_0")]
+    Q40,
+    #[value(name = "q4_1")]
+    Q41,
+    #[value(name = "q5_0")]
+    Q50,
+    #[value(name = "q5_1")]
+    Q51,
+    Q2k,
+    Q3k,
     Q4k,
+    Q5k,
+    Q6k,
 }
 
 #[derive(Parser)]
@@ -34,6 +47,14 @@ fn main() -> Result<()> {
     } = Args::parse();
     let (filename, projection) = match quant {
         Quant::Q8 => ("pocket-tts.q8.gguf", GgmlDType::Q8_0),
+        Quant::Q40 => ("pocket-tts.q4_0.gguf", GgmlDType::Q4_0),
+        Quant::Q41 => ("pocket-tts.q4_1.gguf", GgmlDType::Q4_1),
+        Quant::Q50 => ("pocket-tts.q5_0.gguf", GgmlDType::Q5_0),
+        Quant::Q51 => ("pocket-tts.q5_1.gguf", GgmlDType::Q5_1),
+        Quant::Q2k => ("pocket-tts.q2k.gguf", GgmlDType::Q2K),
+        Quant::Q3k => ("pocket-tts.q3k.gguf", GgmlDType::Q3K),
+        Quant::Q5k => ("pocket-tts.q5k.gguf", GgmlDType::Q5K),
+        Quant::Q6k => ("pocket-tts.q6k.gguf", GgmlDType::Q6K),
         Quant::Q4k => ("pocket-tts.q4k.gguf", GgmlDType::Q4K),
     };
     let dest = root.join(filename);
