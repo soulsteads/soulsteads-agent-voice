@@ -4,8 +4,8 @@ from pathlib import Path
 import plistlib
 import select
 import subprocess
-import tempfile
 import sys
+import tempfile
 import time
 import unittest
 
@@ -160,39 +160,32 @@ esac""")
 
     def test_mac_declining_at_terminal_leaves_login_disabled(self):
         self.env["OS"] = "Darwin"
-        master, slave = os.openpty()
-        self.addCleanup(os.close, master)
-        self.addCleanup(os.close, slave)
-
-        # Attach after exec, so the subprocess timeout also covers terminal
-        # setup. Running Python in preexec_fn can hang on macOS.
-        attach = """
-import fcntl, os, sys, termios
-fcntl.ioctl(int(sys.argv[1]), termios.TIOCSCTTY, 0)
-os.execvp("bash", ["bash", "-s"])
-"""
-        # Read the prompt while the session still owns the terminal. A
-        # disconnected PTY can stay readable while returning an empty buffer.
-        with subprocess.Popen([sys.executable, "-c", attach, str(slave)],
-                              stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-                              stderr=subprocess.PIPE, env=self.env,
-                              start_new_session=True, pass_fds=(slave,)) as proc:
+        # Let the host's script(1) own the PTY and its controlling session.
+        # Bash still reads the installer from a pipe and the reply from /dev/tty.
+        self.env["INSTALLER"] = str(Path(__file__).resolve().parents[1] / "install.sh")
+        self.env["SHELL"] = "/bin/bash"
+        command = 'cat "$INSTALLER" | bash -s'
+        if sys.platform == "darwin":
+            args = ["script", "-q", "/dev/null", "bash", "-c", command]
+        else:
+            args = ["script", "-qec", command, "/dev/null"]
+        with subprocess.Popen(args, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                              stderr=subprocess.STDOUT, env=self.env) as proc:
             try:
-                proc.stdin.write(INSTALLER.encode())
-                proc.stdin.close()
                 output = bytearray()
                 deadline = time.monotonic() + 15
                 while b"Enable and start" not in output:
                     remaining = deadline - time.monotonic()
-                    if remaining <= 0 or not select.select([master], [], [], remaining)[0]:
+                    if remaining <= 0 or not select.select([proc.stdout], [], [], remaining)[0]:
                         break
-                    chunk = os.read(master, 4096)
+                    chunk = os.read(proc.stdout.fileno(), 4096)
                     if not chunk:
                         break
                     output.extend(chunk)
                 self.assertIn(b"Enable and start", output)
-                os.write(master, b"n\n")
-                self.assertEqual(proc.wait(timeout=15), 0, proc.stderr.read())
+                proc.stdin.write(b"n\n")
+                proc.stdin.flush()
+                self.assertEqual(proc.wait(timeout=15), 0, output)
             finally:
                 if proc.poll() is None:
                     proc.kill()
