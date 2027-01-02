@@ -4162,6 +4162,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "rlx-gguf"
+version = "0.2.19"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "7ea6582cf35cfd8dc505fe33d4af393bd61a10bc70256c33247ac08be547d7d6"
+dependencies = [
+ "anyhow",
+ "bytemuck",
+ "half",
+ "libc",
+ "memmap2",
+ "rayon",
+]
+
+[[package]]
 name = "rtrb"
 version = "0.3.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4602,6 +4616,8 @@ dependencies = [
  "axum",
  "base64 0.22.1",
  "bindgen_cuda",
+ "bytemuck",
+ "byteorder",
  "bzip2 0.6.1",
  "candle-core 0.11.1",
  "candle-nn 0.11.1",
@@ -4614,6 +4630,7 @@ dependencies = [
  "flacenc",
  "fs2",
  "futures-util",
+ "half",
  "hound",
  "indexmap",
  "livekit",
@@ -4625,6 +4642,7 @@ dependencies = [
  "ptts",
  "qwen-asr",
  "reqwest",
+ "rlx-gguf",
  "rubato",
  "rustfft",
  "rusty_aac",

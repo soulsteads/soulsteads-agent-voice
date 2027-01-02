@@ -1,0 +1,8 @@
+# Install whisper-tiny.en-gguf-q80 and whisper-tiny.en-gguf-q40 first.
+# Replace /models with the absolute path to the model cache.
+candle_device = "cpu"
+
+[gguf.assisted-whisper]
+path = "/models/rust-whisper-tiny.en-gguf-q80/model.gguf"
+draft = "/models/rust-whisper-tiny.en-gguf-q40/model.gguf"
+draft_tokens = 3

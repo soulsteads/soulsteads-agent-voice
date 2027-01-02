@@ -60,7 +60,7 @@ Open **[http://127.0.0.1:8765](http://127.0.0.1:8765)** on the server machine. T
 2. Choose **Use model** or switch the active pair at the top. Selecting a model name shows its API ID, runtime support and file checksums. **Unload from memory** releases an idle model in the running process. Files stay installed and reload on the next request.
 3. In **Playground**, generate and play speech or upload an audio file for transcription. Choose an optional [agent](agents.md#talk-to-soulsteads-harness) to hear a spoken reply.
 
-The default catalog includes ten Whisper checkpoints, English Wav2Vec2 Base 960h, NVIDIA Nemotron 3.5 ASR Streaming 0.6B, Piper, Phonon, Pocket TTS and, on Unix, Qwen3-ASR 0.6B. The optional ONNX build adds 26 ASR and 24 TTS presets. Additional configured adapters appear alongside them. Review server destinations before selecting one, since it will receive your audio or text. The library does not test adapter readiness or install external GPU runtimes.
+The default catalog includes ten Safetensors and five GGUF Whisper checkpoints, English Wav2Vec2 Base 960h, NVIDIA Nemotron 3.5 ASR Streaming 0.6B, Piper, Phonon, Pocket TTS and, on Unix, Qwen3-ASR 0.6B. The optional ONNX build adds 26 ASR and 24 TTS presets. Additional configured adapters appear alongside them. Review server destinations before selecting one, since it will receive your audio or text. The library does not test adapter readiness or install external GPU runtimes.
 
 ## How switching works
 

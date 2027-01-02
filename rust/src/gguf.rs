@@ -22,11 +22,27 @@ pub struct Spec {
     pub device: Option<AudioDevice>,
     pub packed_q8: Option<bool>,
     pub packed_q4k: Option<bool>,
+    pub draft: Option<PathBuf>,
+    pub draft_tokens: Option<usize>,
 }
+impl Spec {
+    pub fn draft_config(&self) -> Option<(&Path, usize)> {
+        self.draft
+            .as_deref()
+            .map(|path| (path, self.draft_tokens.unwrap_or(4)))
+    }
+    pub fn draft_width(&self) -> Option<usize> {
+        self.draft_config().map(|(_, width)| width)
+    }
+}
+
+mod encoding;
+mod reader;
+pub use reader::Reader;
 
 // The runtime owns its packed matrices after loading. The mapping and lock
 // live only as long as the reader, never across inference requests.
-pub enum Reader {
+enum Source {
     Buffered(BufReader<File>),
     #[cfg(feature = "gguf-mmap")]
     Mapped {
@@ -35,7 +51,7 @@ pub enum Reader {
     },
 }
 
-impl Reader {
+impl Source {
     pub fn open(path: &Path) -> Result<Self> {
         let file = File::open(path)?;
         #[cfg(feature = "gguf-mmap")]
@@ -56,7 +72,7 @@ impl Reader {
         Ok(Self::Buffered(BufReader::new(file)))
     }
 }
-impl std::io::Read for Reader {
+impl std::io::Read for Source {
     fn read(&mut self, dst: &mut [u8]) -> std::io::Result<usize> {
         match self {
             Self::Buffered(file) => file.read(dst),
@@ -65,7 +81,7 @@ impl std::io::Read for Reader {
         }
     }
 }
-impl std::io::Seek for Reader {
+impl std::io::Seek for Source {
     fn seek(&mut self, pos: std::io::SeekFrom) -> std::io::Result<u64> {
         match self {
             Self::Buffered(file) => file.seek(pos),
@@ -74,13 +90,14 @@ impl std::io::Seek for Reader {
         }
     }
 }
-impl xn::nn::var_builder::Reader for Reader {}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Packing {
     Dense,
     Q8,
     Q4K,
+    // Original ggml blocks dispatched by dtype in xn's CPU QLinear.
+    CpuBlocks,
 }
 
 impl Packing {
@@ -88,6 +105,8 @@ impl Packing {
         match (self, device) {
             (Self::Q4K, AudioDevice::Cpu | AudioDevice::Cuda) => Self::Q4K,
             (Self::Q4K, _) => Self::Dense,
+            (Self::CpuBlocks, AudioDevice::Cpu) => Self::CpuBlocks,
+            (Self::CpuBlocks, _) => Self::Dense,
             _ => self,
         }
     }
@@ -95,6 +114,7 @@ impl Packing {
     pub fn for_flow(self, layout: &Layout) -> Self {
         match (self, layout.projection_quant) {
             (Self::Q8, Some(GgmlDType::Q8_0)) | (Self::Q4K, Some(GgmlDType::Q4K)) => self,
+            (Self::CpuBlocks, _) if layout.cpu_blocks => self,
             _ => Self::Dense,
         }
     }
@@ -102,15 +122,21 @@ impl Packing {
 
 pub struct Layout {
     pub family: &'static str,
-    pub dtype: GgmlDType,
+    pub formats: BTreeMap<String, usize>,
     pub bytes: u64,
     pub projection_quant: Option<GgmlDType>,
+    pub cpu_blocks: bool,
 }
 
 pub fn is_flow_projection(key: &str, info: &TensorInfo) -> bool {
     info.shape.rank() == 2
         && key.starts_with("flow_lm.transformer.layers.")
         && key.ends_with(".weight")
+}
+
+pub fn extra_cpu_format(dtype: GgmlDType) -> bool {
+    use GgmlDType::*;
+    matches!(dtype, Q4_0 | Q4_1 | Q5_0 | Q5_1 | Q2K | Q3K | Q5K | Q6K)
 }
 
 pub fn is_nemotron_q8_projection(key: &str, info: &TensorInfo) -> bool {
@@ -130,39 +156,32 @@ impl Layout {
             path.extension().is_some_and(|s| s == "gguf"),
             "Expected a .gguf file"
         );
-        let mut file = BufReader::new(File::open(path)?);
+        let mut file = Reader::open(path)?;
         Ok(Self::read(&mut file)?.0)
     }
 
-    pub fn read(file: &mut (impl std::io::Read + std::io::Seek)) -> Result<(Self, Content)> {
-        let bytes = file.seek(std::io::SeekFrom::End(0))?;
+    pub fn read(file: &mut Reader) -> Result<(Self, Content)> {
+        use std::io::Seek;
+        let bytes = file.bytes;
         file.rewind()?;
         let contents = Content::read(file).context("Invalid GGUF header")?;
-        for info in contents.tensor_infos.values() {
-            let elements = info
-                .shape
-                .dims()
-                .iter()
-                .try_fold(1usize, |n, d| n.checked_mul(*d))
-                .context("GGUF dimensions overflow")?;
-            let block = info.ggml_dtype.block_size();
-            ensure!(
-                elements > 0 && elements.is_multiple_of(block),
-                "Invalid GGUF tensor shape"
-            );
-            let size = (elements / block)
-                .checked_mul(info.ggml_dtype.type_size())
-                .context("GGUF tensor size overflow")?;
-            ensure!(
-                contents
-                    .tensor_data_offset
-                    .checked_add(info.offset)
-                    .and_then(|p| p.checked_add(size as u64))
-                    .is_some_and(|end| end <= bytes),
-                "Truncated GGUF tensor"
-            );
-        }
         let t = &contents.tensor_infos;
+        if t.contains_key("model.encoder.conv1.weight")
+            && t.contains_key("model.encoder.layers.0.self_attn.q_proj.weight")
+            && t.contains_key("model.decoder.embed_tokens.weight")
+            && t.contains_key("model.decoder.layers.0.encoder_attn.k_proj.weight")
+        {
+            return Ok((
+                Self {
+                    family: "rust-whisper",
+                    bytes,
+                    formats: file.formats.clone(),
+                    projection_quant: None,
+                    cpu_blocks: false,
+                },
+                contents,
+            ));
+        }
         if let Some(layer) = t.get("flow_lm.transformer.layers.0.linear1.weight")
             && t.contains_key("flow_lm.bos_emb")
             && t.contains_key("mimi.decoder_transformer.transformer.layers.0.linear1.weight")
@@ -174,10 +193,14 @@ impl Layout {
             };
             let layout = Self {
                 family,
-                dtype: layer.ggml_dtype,
+                formats: file.formats.clone(),
                 bytes,
-                // ptts uses a single backend for the whole flow transformer.
-                // Never requantize a dense or Q4_K layer in a mixed checkpoint.
+                // Keep heterogeneous CPU blocks only if every flow matrix has
+                // a native dot product and there are no Q8/Q4_K overrides.
+                cpu_blocks: t.iter().all(|(name, info)| {
+                    !is_flow_projection(name, info) || extra_cpu_format(info.ggml_dtype)
+                }),
+
                 projection_quant: t
                     .iter()
                     .all(|(key, info)| {
@@ -190,7 +213,7 @@ impl Layout {
             };
             return Ok((layout, contents));
         }
-        if let Some(layer) = t.get("encoder.layers.0.feed_forward1.linear1.weight")
+        if t.contains_key("encoder.layers.0.feed_forward1.linear1.weight")
             && t.contains_key("encoder.layers.23.feed_forward1.linear1.weight")
             && t.contains_key("decoder.prediction.embed.weight")
             && contents.metadata.contains_key("asr.rnnt.prompt_dictionary")
@@ -198,8 +221,9 @@ impl Layout {
         {
             let layout = Self {
                 family: "rust-nemotron",
-                dtype: layer.ggml_dtype,
+                formats: file.formats.clone(),
                 bytes,
+                cpu_blocks: false,
                 projection_quant: t
                     .iter()
                     .any(|(key, info)| is_nemotron_q8_projection(key, info))
@@ -208,7 +232,7 @@ impl Layout {
             return Ok((layout, contents));
         }
         bail!(
-            "Unsupported audio GGUF layout. Expected Nemotron 3.5 streaming 0.6B, Phonon 31M or Pocket TTS English"
+            "Unsupported audio GGUF layout. Expected Candle Whisper, Nemotron 3.5 streaming 0.6B, Phonon 31M or Pocket TTS English"
         )
     }
 }
@@ -226,7 +250,26 @@ pub fn register(
         );
         let layout =
             Layout::inspect(&spec.path).with_context(|| format!("Invalid GGUF model {name}"))?;
+        ensure!(
+            spec.draft_tokens.is_none() || spec.draft.is_some(),
+            "draft_tokens requires a Whisper draft"
+        );
+        ensure!(
+            spec.draft.is_none() || layout.family == "rust-whisper",
+            "Only Whisper supports draft decoding"
+        );
         let files: &[&str] = match layout.family {
+            "rust-whisper" => {
+                ensure!(
+                    spec.device.is_none(),
+                    "Whisper GGUF uses the global candle_device setting"
+                );
+                ensure!(
+                    spec.packed_q8.is_none() && spec.packed_q4k.is_none(),
+                    "Whisper uses Candle's own quantization policy"
+                );
+                &["config.json", "tokenizer.json"]
+            }
             "rust-phonon" => &["config.json", "tokenizer.json", "default-voice.safetensors"],
             "rust-pocket" => &["tokenizer.json", "alba.safetensors", "marius.safetensors"],
             _ => &[],
@@ -242,7 +285,47 @@ pub fn register(
             .find(|b| b.family == layout.family)
             .context("Unsupported GGUF model")?
             .clone();
-        b.title = format!("{name} · GGUF {:?}", layout.dtype);
+        b.title = format!(
+            "{name} · GGUF {}",
+            layout
+                .formats
+                .keys()
+                .cloned()
+                .collect::<Vec<_>>()
+                .join(" / ")
+        );
+        if layout.family == "rust-whisper" {
+            let config = crate::whisper::gguf_config(&spec.path)?;
+            b.language_hints.clear();
+            if config.vocab_size < 51865 {
+                b.language_hints.push("en".into());
+                b.languages = "English".into();
+            } else {
+                b.languages = "Multilingual".into();
+                if config.vocab_size >= 51866 {
+                    b.language_hints = include_str!("../../assets/whisper-languages.txt")
+                        .split_whitespace()
+                        .chain(["yue"])
+                        .map(str::to_owned)
+                        .collect();
+                }
+            }
+            if let Some((path, width)) = spec.draft_config() {
+                ensure!(
+                    (1..=8).contains(&width),
+                    "draft_tokens must be between 1 and 8"
+                );
+                ensure!(
+                    path.canonicalize()? != spec.path.canonicalize()?,
+                    "Draft must differ from target"
+                );
+                ensure!(
+                    Layout::inspect(path)?.family == "rust-whisper",
+                    "Expected a Whisper GGUF draft"
+                );
+                crate::whisper::check_draft(&spec.path, path)?;
+            }
+        }
         b.directory.clear();
         b.archive_size = layout.bytes;
         b.files.clear();
@@ -260,6 +343,87 @@ mod tests {
         Device, Tensor,
         quantized::{QTensor, gguf_file},
     };
+
+    #[test]
+    fn whisper_draft_requires_compatible_weights_and_settings() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let tensor = QTensor::quantize(&Tensor::new(&[[1f32; 32]], &Device::Cpu)?, GgmlDType::F32)?;
+        for name in ["target", "draft"] {
+            let folder = dir.path().join(name);
+            std::fs::create_dir(&folder)?;
+            gguf_file::write(
+                &mut File::create(folder.join("model.gguf"))?,
+                &[],
+                &[
+                    ("model.encoder.conv1.weight", &tensor),
+                    ("model.encoder.layers.0.self_attn.q_proj.weight", &tensor),
+                    ("model.decoder.embed_tokens.weight", &tensor),
+                    ("model.decoder.layers.0.encoder_attn.k_proj.weight", &tensor),
+                ],
+            )?;
+            std::fs::write(
+                folder.join("config.json"),
+                serde_json::json!({
+                    "vocab_size": 51864, "num_mel_bins": 80, "max_target_positions": 448,
+                    "max_source_positions": 1500, "d_model":384, "encoder_attention_heads":6,
+                    "decoder_attention_heads":6, "encoder_layers":4, "decoder_layers":4
+                })
+                .to_string(),
+            )?;
+            std::fs::write(folder.join("tokenizer.json"), "{}")?;
+        }
+        let service = |args: &str| {
+            crate::Service::new(toml::from_str(&format!(
+                "model_dir = '{0}'\n[gguf.assisted]\npath = '{0}/target/model.gguf'\n{args}",
+                dir.path().display()
+            ))?)
+        };
+        let draft = format!("draft = '{}/draft/model.gguf'", dir.path().display());
+        let app = service(&draft)?;
+        assert_eq!(app.config.gguf["assisted"].draft_width(), Some(4));
+        assert!(service("draft_tokens = 1").is_err());
+        for count in [0, 9] {
+            assert!(service(&format!("{draft}\ndraft_tokens = {count}")).is_err());
+        }
+        assert!(service(&draft.replace("/draft/", "/target/")).is_err());
+        std::fs::write(dir.path().join("draft/tokenizer.json"), r#"{"vocab":1}"#)?;
+        assert!(service(&draft).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn packed_cpu_formats_agree_with_candle() -> Result<()> {
+        use GgmlDType::*;
+        let values = (0..512 * 8)
+            .map(|i| ((i * 71 % 129) as f32 - 64.) / 64.)
+            .collect::<Vec<_>>();
+        let matrix = Tensor::from_vec(values, (8, 512), &Device::Cpu)?;
+        for ty in [Q4_0, Q4_1, Q5_0, Q5_1, Q2K, Q3K, Q5K, Q6K] {
+            assert!(extra_cpu_format(ty));
+            let qt = QTensor::quantize(&matrix, ty)?;
+            let expected = qt.dequantize(&Device::Cpu)?.to_vec2::<f32>()?;
+            let mut buf = std::io::Cursor::new(Vec::new());
+            gguf_file::write(&mut buf, &[], &[("projection.weight", &qt)])?;
+            buf.set_position(0);
+            let layer = crate::accelerator::Hardware::Cpu
+                .checkpoint(true, buf)?
+                .packed_linear("projection", 8, 512)?;
+            for pos in [0, 31, 129, 511] {
+                let mut x = [0.; 512];
+                x[pos] = 1.;
+                let (y, width) = layer.apply(&x)?;
+                assert_eq!(width, 8);
+                for (i, v) in y.iter().enumerate() {
+                    assert!(
+                        (v - expected[i][pos]).abs() < 0.02,
+                        "{ty:?} at {i},{pos}: {v} vs {}",
+                        expected[i][pos]
+                    );
+                }
+            }
+        }
+        Ok(())
+    }
 
     #[test]
     fn phonon_packing_respects_mixed_precision_and_overrides() -> Result<()> {
@@ -366,10 +530,10 @@ mod tests {
         let dir = tempfile::tempdir()?;
         let path = dir.path().join("data.gguf");
         std::fs::write(&path, b"abcdefgh")?;
-        let mut reader = Reader::open(&path)?;
+        let mut reader = Source::open(&path)?;
         #[cfg(feature = "gguf-mmap")]
         {
-            assert!(matches!(reader, Reader::Mapped { .. }));
+            assert!(matches!(reader, Source::Mapped { .. }));
             assert!(fs2::FileExt::try_lock_exclusive(&File::open(&path)?).is_err());
         }
         reader.seek(SeekFrom::End(-3))?;

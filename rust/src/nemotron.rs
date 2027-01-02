@@ -240,9 +240,11 @@ impl Engine {
             {
                 let matrix = match info.shape.dims() {
                     &[rows, cols]
-                        if packed_q8 && crate::gguf::is_nemotron_q8_projection(key, info) =>
+                        if (packed_q8 && crate::gguf::is_nemotron_q8_projection(key, info))
+                            || (device == AudioDevice::Cpu
+                                && crate::gguf::extra_cpu_format(info.ggml_dtype)) =>
                     {
-                        checkpoint.q8(key.trim_end_matches(".weight"), rows, cols)?
+                        checkpoint.packed_linear(key.trim_end_matches(".weight"), rows, cols)?
                     }
                     _ => hardware.upload(candle_core::Tensor::from_vec(
                         checkpoint.dense(key)?,

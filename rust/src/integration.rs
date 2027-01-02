@@ -709,6 +709,8 @@ async fn streaming_speech_q4k() -> Result<()> {
             device: None,
             packed_q8: None,
             packed_q4k: None,
+            draft: None,
+            draft_tokens: None,
         },
     );
     let app = Arc::new(Service::new(config)?);
@@ -720,6 +722,71 @@ async fn streaming_speech_q4k() -> Result<()> {
         eprintln!("{model}: {row}");
     }
     check_streaming_speech(app, "phonon-31m-en-q4k", "pocket-q4k").await
+}
+
+#[tokio::test]
+#[ignore = "requires Phonon Q8, converted Pocket Q5_K and Whisper Tiny English"]
+async fn streaming_speech_mixed_gguf() -> Result<()> {
+    use rlx_gguf::{GgmlType, GgufFile, GgufWriter};
+    let mut config = Config::default();
+    if let Some(dir) = std::env::var_os("VOICE_TEST_MODEL_DIR") {
+        config.model_dir = dir.into();
+    }
+    let root = config.model_dir.join("rust-phonon-31m-en");
+    let temp = tempfile::tempdir()?;
+    for file in ["config.json", "tokenizer.json", "default-voice.safetensors"] {
+        fs::copy(root.join(file), temp.path().join(file))?;
+    }
+    // Replace one real matrix with IQ4_NL while keeping the Q8_0, BF16
+    // and other original tensors byte-for-byte.
+    let source = GgufFile::from_path(root.join("model.q8.gguf"))?;
+    let dest = temp.path().join("mixed.gguf");
+    let mut writer = GgufWriter::new();
+    for (key, t) in &source.tensors {
+        let (ty, data) = if key == "flow_lm.transformer.layers.0.linear1.weight" {
+            let (values, _) = source.dequant_f32(key)?;
+            (
+                GgmlType::IQ4NL,
+                rlx_gguf::quantize(&values, GgmlType::IQ4NL)?,
+            )
+        } else {
+            (t.dtype, source.tensor_bytes(t)?.to_vec())
+        };
+        writer.add_tensor_bytes(key, t.shape.clone(), ty, data)?;
+    }
+    writer.write_to_path(&dest)?;
+    drop((source, writer));
+    let prefix = if cfg!(feature = "onnx") { "rust-" } else { "" };
+    for (name, path) in [
+        ("mixed", dest),
+        (
+            "pocket-q5",
+            config.model_dir.join("rust-pocket-tts/pocket-tts.q5k.gguf"),
+        ),
+    ] {
+        config.gguf.insert(
+            format!("{prefix}{name}"),
+            gguf::Spec {
+                path,
+                device: None,
+                packed_q8: None,
+                packed_q4k: None,
+                draft: None,
+                draft_tokens: None,
+            },
+        );
+    }
+    let app = Arc::new(Service::new(config)?);
+    let info = hardware::inventory(&app, false);
+    assert_eq!(
+        info["gguf"][format!("{prefix}mixed")]["translated_tensors"],
+        1
+    );
+    assert_eq!(
+        app.models[&format!("{prefix}pocket-q5")].packing,
+        gguf::Packing::CpuBlocks
+    );
+    check_streaming_speech(app, "mixed", "pocket-q5").await
 }
 
 async fn check_streaming_speech(app: Arc<Service>, phonon: &str, pocket: &str) -> Result<()> {

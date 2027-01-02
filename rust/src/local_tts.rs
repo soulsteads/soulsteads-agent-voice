@@ -49,7 +49,9 @@ pub fn phonon(
     let packed = packing.for_flow(&layout);
     // ptts's high-level builder has no WebGPU backend or packed Metal/Vulkan
     // variants. Use the same generic flow LM and codec as Pocket for those.
-    if device == AudioDevice::Webgpu
+    if packed == Packing::CpuBlocks
+        || file.translated()
+        || device == AudioDevice::Webgpu
         || (packed == Packing::Q4K && device == AudioDevice::Cuda)
         || (packed == Packing::Q8 && matches!(device, AudioDevice::Vulkan | AudioDevice::Metal))
     {
@@ -61,6 +63,7 @@ pub fn phonon(
         Packing::Q8 => Quant::Q80,
         Packing::Q4K => Quant::Q4k,
         Packing::Dense => Quant::F32,
+        Packing::CpuBlocks => unreachable!("uses the generic flow loader"),
     };
     let backend = match device {
         AudioDevice::Auto => anyhow::bail!("Unresolved audio device"),
@@ -215,7 +218,9 @@ fn load_flow(
         Hardware::Cuda(d) if packed == Packing::Q4K => {
             FlowModel::<crate::accelerator::q4k::Q4K>::load(path, &d, gguf_reader, family)
         }
-        Hardware::Cpu if packed == Packing::Q8 => {
+        // xn preserves the original dtype of each GGUF QTensor here.
+        // Q80F32 specifies only the fallback for a non-GGUF dense source.
+        Hardware::Cpu if matches!(packed, Packing::Q8 | Packing::CpuBlocks) => {
             FlowModel::<xn::quantized::Q80F32>::load(path, &xn::CPU, gguf_reader, family)
         }
         Hardware::Cpu => {

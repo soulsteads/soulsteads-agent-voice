@@ -16,9 +16,14 @@ The [Rust catalog](../assets/rust-models.json) runs on CPU by default. See [nati
 | `whisper-medium` | `whisper-medium.en` | 3.06 GB |
 | `whisper-large-v3` | — | 3.09 GB |
 | `whisper-large-v3-turbo` | — | 1.62 GB |
+| — | `whisper-tiny.en-gguf-q40` | 26 MB |
+| — | `whisper-tiny.en-gguf-q80` | 44 MB |
+| `whisper-large-v3-turbo-gguf-q40` | — | 466 MB |
+| `whisper-large-v3-turbo-gguf-q41` | — | 516 MB |
+| `whisper-large-v3-turbo-gguf-q80` | — | 867 MB |
 | — | [`wav2vec2-base-960h`](https://huggingface.co/facebook/wav2vec2-base-960h) | 378 MB |
 
-Whisper uses OpenAI Safetensors weights. Both large-v3 variants accept the Cantonese hint `yue`. Meta's Wav2Vec2 Base 960h uses greedy CTC decoding with overlapping audio windows. Expect uppercase English without automatic punctuation or word correction. Omit `language` or send `en` for English-only checkpoints.
+Whisper IDs with `gguf` use [Candle Tiny English](https://huggingface.co/lmz/candle-whisper) or [Oxide Lab Turbo](https://huggingface.co/oxide-lab/whisper-large-v3-turbo-GGUF) weights. The other Whisper IDs use OpenAI Safetensors. Both large-v3 variants accept the Cantonese hint `yue`. Meta's Wav2Vec2 Base 960h uses greedy CTC decoding with overlapping audio windows. Expect uppercase English without automatic punctuation or word correction. Omit `language` or send `en` for English-only checkpoints.
 
 `piper` reads Lessac's VITS weights directly from the ONNX file with a Rust reader and uses CMUdict for pronunciation. The ONNX file is a weight container. No native runtime is loaded for this implementation. Models are lazy-loaded and remain resident until unloaded. Check each model's license before deployment or redistribution.
 

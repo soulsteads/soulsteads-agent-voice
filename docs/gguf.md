@@ -6,13 +6,44 @@ Register trusted files at startup using [examples/gguf.toml](../examples/gguf.to
 
 | Checkpoint layout | Companion files | Device behavior |
 | --- | --- | --- |
-| NVIDIA Nemotron 3.5 ASR Streaming 0.6B Q8_0 | Self-contained GGUF with embedded RNN-T vocabulary and prompts | Q8_0 matrix projections on supported devices. CUDA, Vulkan and WebGPU also run attention and keep its per-stream key/value cache on the device. |
-| Gradium Phonon 31M English Q8_0 or Q4_K | `config.json`, `tokenizer.json`, `default-voice.safetensors` | CPU and CUDA keep Q8_0 and Q4_K projections packed. Vulkan, WebGPU and Metal run Q8_0 projections and expand Q4_K at load time. |
+| Whisper with Candle tensor names (`model.encoder.*`, `model.decoder.*`) | `config.json`, `tokenizer.json` | Uses `candle_device` on CPU, CUDA or Metal. Optional [speculative decoding](#speculative-decoding-for-whisper). |
+| NVIDIA Nemotron 3.5 ASR Streaming 0.6B | Self-contained GGUF with embedded RNN-T vocabulary and prompts | Q8_0 matrix projections on supported devices. CUDA, Vulkan and WebGPU also run attention and keep its per-stream key/value cache on the device. |
+| Gradium Phonon 31M English | `config.json`, `tokenizer.json`, `default-voice.safetensors` | CPU and CUDA keep Q8_0 and Q4_K projections packed. Vulkan, WebGPU and Metal run Q8_0 projections and expand Q4_K at load time. |
 | Kyutai Pocket TTS English, six-layer flow LM | `tokenizer.json`, `alba.safetensors`, `marius.safetensors` | Packed Q8_0 on all supported devices and packed Q4_K on CPU and CUDA. Voice caches use FP32. |
 
 GGUF describes the container. The engine still needs matching tensor names, shapes, tokenization and model architecture. Startup rejects unknown layouts, incomplete tensor data and missing companion files. Use verified files from a trusted source. Local registrations bypass the catalog downloader and its checksum verification.
 
-To create a Pocket GGUF from the installed English bundle, run this Rust example. The default writes `pocket-tts.q8.gguf`. Use `--quant q4k` for `pocket-tts.q4k.gguf`. Both forms quantize only the flow transformer projections and preserve the original files. Adjust the directory if you changed `model_dir`.
+## GGUF tensor formats
+
+Voice reads single-file, little-endian GGUF v1–v3 for the four layouts above. File labels such as `Q4_K_M` and `Q4_K_S` describe recipes. The reader checks the type of each tensor independently. Split checkpoints, legacy whisper.cpp GGML files (including renamed `.gguf` files), retired type IDs and unrecognized architectures are unsupported.
+
+| Storage | Supported tensor types |
+| --- | --- |
+| Floating point | F64, F32, F16, BF16, F8_E4M3 |
+| Integer | I64, I32, I16, I8 |
+| Block quantization | Q1_0, Q2_0, Q4_0, Q4_1, Q5_0, Q5_1, Q8_0, Q8_1 |
+| K-quants | Q2_K, Q3_K, Q4_K, Q5_K, Q6_K, Q8_K |
+| IQ | IQ1_S, IQ1_M, IQ2_XXS, IQ2_XS, IQ2_S, IQ3_XXS, IQ3_S, IQ4_NL, IQ4_XS |
+| Ternary and FP4 | TQ1_0, TQ2_0, PTQ1_0, MXFP4, NVFP4 |
+
+The `hardware` command lists the original `tensor_types` and the number of `translated_tensors` per installed GGUF. For types outside the shared Candle and xn loader support, the Rust reader converts blocks to FP32 as requested, leaving the file unchanged. A Whisper checkpoint with any translated tensors loads entirely in FP32. Allow extra RAM or VRAM for expanded weights. The count describes file conversion, independent of the device's packed kernels.
+
+## Speculative decoding for Whisper
+
+A draft model proposes tokens and the target verifies them together, correcting the first disagreement. To try this with Tiny English, install both checkpoints and edit the paths in [whisper-draft.toml](../examples/whisper-draft.toml) to match your cache.
+
+```sh
+soulsteads-voice install whisper-tiny.en-gguf-q80 whisper-tiny.en-gguf-q40
+soulsteads-voice --config examples/whisper-draft.toml serve
+```
+
+Send `model=assisted-whisper` to `/v1/audio/transcriptions`. Compare it with `whisper-tiny.en-gguf-q80` alone on the same audio. The example uses two Tiny networks with different weight precision. In local CPU testing this increased latency. Both encoders run and both models occupy memory. A smaller, accurate draft is preferable.
+
+Set `draft` to a different Whisper GGUF with identical tokenizer JSON, vocabulary size and mel bins, and at least as much decoder context. `draft_tokens` ranges from 1 to 8 and defaults to 4. The model library and `/v1/models` show this limit. Omit both settings to disable speculation. This feature applies only to Whisper GGUF.
+
+## Convert Pocket TTS
+
+To create a Pocket GGUF from the installed English bundle, run this Rust example. The default writes `pocket-tts.q8.gguf`. Pass `--quant` with `q8`, `q4_0`, `q4_1`, `q5_0`, `q5_1`, `q2k`, `q3k`, `q4k`, `q5k` or `q6k`. All options quantize only the flow transformer projections and preserve the original files. Adjust the directory if you changed `model_dir`.
 
 ```sh
 cargo run --release --locked --example pocket_gguf -- "$HOME/.cache/agent-voice/rust-pocket-tts" --quant q4k
@@ -24,7 +55,7 @@ Register the resulting path under `[gguf.pocket-local]` in your TOML. Use `souls
 
 By default, Nemotron, Phonon and Pocket TTS keep eligible Q8_0 linear layers packed on CPU, CUDA, Vulkan, Metal and WebGPU. Nemotron still computes audio features, maintains the convolution and prediction histories and searches the RNN-T vocabulary on CPU. The speech codecs and voice caches remain in floating point.
 
-Phonon and Pocket TTS use packed GGUF weights when all flow transformer projections share a supported quantization and each row holds whole blocks. A mixed flow transformer runs in floating point to preserve dense weights. For packed Phonon Q4_K on CUDA, Phonon Q8 on Vulkan and Metal, Phonon on WebGPU, and Pocket on all GPU backends, Voice caches the speaker prefix, processes the text and first generation token together and reads each PCM frame and its stop signal in a single transfer. CUDA and Metal split long Q8_0 Pocket prompts into groups of at most 16 rows to avoid temporarily expanding weights. The same limit applies to Phonon Q8 on Metal. Phonon Q8 on CUDA keeps the ptts BF16 engine and its separate codec stream.
+On CPU, Nemotron can also keep individual Q4_0, Q4_1, Q5_0, Q5_1, Q2_K, Q3_K, Q5_K and Q6_K projections packed. Phonon and Pocket TTS can mix those eight formats on CPU when every flow transformer projection uses one of them. The Q8_0 and Q4_K paths require uniform flow projections. Other mixtures expand to floating point. For packed Phonon Q4_K on CUDA, Phonon Q8 on Vulkan and Metal, Phonon on WebGPU, and Pocket on all GPU backends, Voice caches the speaker prefix, processes the text and first generation token together and reads each PCM frame and its stop signal in a single transfer. CUDA and Metal split long Q8_0 Pocket prompts into groups of at most 16 rows to avoid temporarily expanding weights. The same limit applies to Phonon Q8 on Metal. Phonon Q8 on CUDA keeps the ptts BF16 engine and its separate codec stream.
 
 The Rust `audio-cuda` backend compiles a Q4_K device kernel with `nvcc`. It uploads each 144-byte GGUF block unchanged and decodes its 256 weights during multiplication. The kernel handles a single audio step or up to four prompt rows per warp. Activations stay in FP32 on the same CUDA stream. The 24 projection matrices occupy 10.125 MiB for Phonon and 40.5 MiB for English Pocket TTS, compared with 72 MiB and 288 MiB in FP32. These figures cover only the projection weights.
 

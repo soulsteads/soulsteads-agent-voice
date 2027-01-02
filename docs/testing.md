@@ -42,6 +42,12 @@ cargo clippy --locked --all-targets -- -D warnings
 cargo test --locked --all-features
 # On the corresponding driver and device
 cargo test --locked --features webgpu webgpu_projection -- --ignored
+# With both GGUF Tiny English presets, Turbo Q4_0 and Piper installed
+cargo test --release --locked --bin soulsteads-voice -- --ignored whisper_gguf_draft_round_trip whisper_turbo_gguf_round_trip
+
+# With Phonon Q8, converted Pocket Q5_K and Whisper Tiny English installed
+cargo test --release --locked streaming_speech_mixed_gguf -- --ignored
+
 # With Phonon Q8, Pocket TTS and Whisper Tiny English installed
 cargo test --release --locked --features webgpu streaming_speech_webgpu -- --ignored --nocapture
 cargo test --locked --features metal metal_projection -- --ignored

@@ -34,7 +34,7 @@ Run `soulsteads-voice hardware` for a JSON list of compiled backends. Adding `--
 
 A `device` inside a `[gguf.name]` section overrides `audio_device`. The `webgpu` device supports Phonon Q8_0 and Q4_K, including explicit overrides for registered checkpoints. Set `XN_WEBGPU_DEVICE` to select a raw adapter index. The model library and `GET /v1/models` show the effective backend. Drivers initialize on model load, automatic selection or explicit probe.
 
-Whisper uses Mercury on CPU and Candle’s greedy text decoder on CUDA and Metal. These decoders can produce different transcripts. Piper and Qwen3-ASR remain on CPU. Sherpa uses `provider`.
+Safetensors Whisper uses Mercury on CPU and Candle’s greedy text decoder on CUDA and Metal. GGUF Whisper uses Candle on all three devices. These decoders can produce different transcripts. Piper and Qwen3-ASR remain on CPU. Sherpa uses `provider`.
 
 ## Native CUDA and Vulkan audio
 
@@ -49,7 +49,7 @@ audio_device = "vulkan"
 | --- | --- |
 | `cargo build --locked --release --features vulkan` | Vulkan SDK with `glslc` on PATH at build time, Vulkan loader and a compute driver at runtime |
 | `cargo build --locked --release --features audio-cuda` | NVIDIA CUDA Toolkit with `nvcc`, CUDA driver, cuBLAS and cuRAND. Use an Ampere or newer GPU for Phonon BF16. Set `CUDA_COMPUTE_CAP=80` for a build targeting SM 8.0 without a visible GPU. |
-| `cargo build --locked --release --features candle-cuda` | NVIDIA CUDA Toolkit with `nvcc`, CUDA driver, CUDA runtime, cuBLAS and cuRAND. Whisper and Wav2Vec2 run in FP32. Plan for additional RAM and VRAM beyond the download size. |
+| `cargo build --locked --release --features candle-cuda` | NVIDIA CUDA Toolkit with `nvcc`, CUDA driver, CUDA runtime, cuBLAS and cuRAND. Safetensors Whisper and Wav2Vec2 run in FP32. Plan for additional RAM and VRAM beyond the download size. |
 | `cargo build --locked --release --features candle-cuda,candle-tts` | Same toolkit, plus a BF16-capable GPU for speech synthesis. |
 | `cargo build --locked --release --features audio-cuda,vulkan` | Both toolchains. Select the device through TOML. |
 

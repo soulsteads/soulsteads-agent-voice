@@ -656,5 +656,156 @@
         "size": 2480617
       }
     ]
+  },
+  "whisper-tiny.en-gguf-q40": {
+    "task": "stt",
+    "directory": "rust-whisper-tiny.en-gguf-q40",
+    "family": "rust-whisper",
+    "title": "Whisper Tiny English · GGUF Q4_0",
+    "publisher": "OpenAI / lmz",
+    "languages": "English",
+    "archive_size": 25659392,
+    "files": [
+      {
+        "name": "model.gguf",
+        "url": "https://huggingface.co/lmz/candle-whisper/resolve/02d8350e5402f18725eadb6101b4963d181b0b5e/model-tiny-en-q40.gguf",
+        "sha256": "71822f27635e77a62376b751363f32b81eb36cb02d3c5e13d7c7375e68aebfce",
+        "size": 23251776
+      },
+      {
+        "name": "config.json",
+        "url": "https://huggingface.co/lmz/candle-whisper/resolve/02d8350e5402f18725eadb6101b4963d181b0b5e/config-tiny-en.json",
+        "sha256": "b5366317df280f79e6cc366f259f379674f81a8721d458acf2e00680ccb10b1d",
+        "size": 1937
+      },
+      {
+        "name": "tokenizer.json",
+        "url": "https://huggingface.co/lmz/candle-whisper/resolve/02d8350e5402f18725eadb6101b4963d181b0b5e/tokenizer-tiny-en.json",
+        "sha256": "5eb60cec1e77aeeb6869a2bb5a8e01a84c3fe5d072d75369343021fe6f5310d0",
+        "size": 2405679
+      }
+    ],
+    "language_hints": [
+      "en"
+    ]
+  },
+  "whisper-tiny.en-gguf-q80": {
+    "task": "stt",
+    "directory": "rust-whisper-tiny.en-gguf-q80",
+    "family": "rust-whisper",
+    "title": "Whisper Tiny English · GGUF Q8_0",
+    "publisher": "OpenAI / lmz",
+    "languages": "English",
+    "archive_size": 44248832,
+    "files": [
+      {
+        "name": "model.gguf",
+        "url": "https://huggingface.co/lmz/candle-whisper/resolve/02d8350e5402f18725eadb6101b4963d181b0b5e/model-tiny-en-q80.gguf",
+        "sha256": "07997efe0b8d3577fc45d9b307ef578a01346f4088a5da4bd92377aaa3f72986",
+        "size": 41841216
+      },
+      {
+        "name": "config.json",
+        "url": "https://huggingface.co/lmz/candle-whisper/resolve/02d8350e5402f18725eadb6101b4963d181b0b5e/config-tiny-en.json",
+        "sha256": "b5366317df280f79e6cc366f259f379674f81a8721d458acf2e00680ccb10b1d",
+        "size": 1937
+      },
+      {
+        "name": "tokenizer.json",
+        "url": "https://huggingface.co/lmz/candle-whisper/resolve/02d8350e5402f18725eadb6101b4963d181b0b5e/tokenizer-tiny-en.json",
+        "sha256": "5eb60cec1e77aeeb6869a2bb5a8e01a84c3fe5d072d75369343021fe6f5310d0",
+        "size": 2405679
+      }
+    ],
+    "language_hints": [
+      "en"
+    ]
+  },
+  "whisper-large-v3-turbo-gguf-q40": {
+    "task": "stt",
+    "directory": "rust-whisper-large-v3-turbo-gguf-q40",
+    "family": "rust-whisper",
+    "title": "Whisper Large V3 Turbo · GGUF Q4_0",
+    "publisher": "OpenAI / oxide-lab",
+    "languages": "Multilingual",
+    "archive_size": 465631849,
+    "files": [
+      {
+        "name": "model.gguf",
+        "url": "https://huggingface.co/oxide-lab/whisper-large-v3-turbo-GGUF/resolve/c49efeffcc0f2c63fc224755a6b533b68f107c01/whisper-large-v3-turbo-q4_0.gguf",
+        "sha256": "0491b6f2cb3e60b1406db4f5f155638a8e1e4a92fbfaba4d3c5e7fa59346e33d",
+        "size": 462920256
+      },
+      {
+        "name": "config.json",
+        "url": "https://huggingface.co/oxide-lab/whisper-large-v3-turbo-GGUF/resolve/c49efeffcc0f2c63fc224755a6b533b68f107c01/config.json",
+        "sha256": "c5b526b3e3cd64cd8940dabb45e8ba726629e22d8ed389c29b552f9140daf04a",
+        "size": 1256
+      },
+      {
+        "name": "tokenizer.json",
+        "url": "https://huggingface.co/oxide-lab/whisper-large-v3-turbo-GGUF/resolve/c49efeffcc0f2c63fc224755a6b533b68f107c01/tokenizer.json",
+        "sha256": "297b13372ac43916285644fb9687add3cc62ee2a1adb60da3dc25cc94c1871fd",
+        "size": 2710337
+      }
+    ]
+  },
+  "whisper-large-v3-turbo-gguf-q41": {
+    "task": "stt",
+    "directory": "rust-whisper-large-v3-turbo-gguf-q41",
+    "family": "rust-whisper",
+    "title": "Whisper Large V3 Turbo · GGUF Q4_1",
+    "publisher": "OpenAI / oxide-lab",
+    "languages": "Multilingual",
+    "archive_size": 515843785,
+    "files": [
+      {
+        "name": "model.gguf",
+        "url": "https://huggingface.co/oxide-lab/whisper-large-v3-turbo-GGUF/resolve/c49efeffcc0f2c63fc224755a6b533b68f107c01/whisper-large-v3-turbo-q4_1.gguf",
+        "sha256": "be05ed48c47c4d5c40a78612e98b2fbfba0c7568f8e591a28232343f56670dc9",
+        "size": 513132192
+      },
+      {
+        "name": "config.json",
+        "url": "https://huggingface.co/oxide-lab/whisper-large-v3-turbo-GGUF/resolve/c49efeffcc0f2c63fc224755a6b533b68f107c01/config.json",
+        "sha256": "c5b526b3e3cd64cd8940dabb45e8ba726629e22d8ed389c29b552f9140daf04a",
+        "size": 1256
+      },
+      {
+        "name": "tokenizer.json",
+        "url": "https://huggingface.co/oxide-lab/whisper-large-v3-turbo-GGUF/resolve/c49efeffcc0f2c63fc224755a6b533b68f107c01/tokenizer.json",
+        "sha256": "297b13372ac43916285644fb9687add3cc62ee2a1adb60da3dc25cc94c1871fd",
+        "size": 2710337
+      }
+    ]
+  },
+  "whisper-large-v3-turbo-gguf-q80": {
+    "task": "stt",
+    "directory": "rust-whisper-large-v3-turbo-gguf-q80",
+    "family": "rust-whisper",
+    "title": "Whisper Large V3 Turbo · GGUF Q8_0",
+    "publisher": "OpenAI / oxide-lab",
+    "languages": "Multilingual",
+    "archive_size": 867367529,
+    "files": [
+      {
+        "name": "model.gguf",
+        "url": "https://huggingface.co/oxide-lab/whisper-large-v3-turbo-GGUF/resolve/c49efeffcc0f2c63fc224755a6b533b68f107c01/whisper-large-v3-turbo-q8_0.gguf",
+        "sha256": "c4f5e26fa0ea7dc7c8e2bdceaed015cd1d9dab3c41930084a8561f69835cedd8",
+        "size": 864655936
+      },
+      {
+        "name": "config.json",
+        "url": "https://huggingface.co/oxide-lab/whisper-large-v3-turbo-GGUF/resolve/c49efeffcc0f2c63fc224755a6b533b68f107c01/config.json",
+        "sha256": "c5b526b3e3cd64cd8940dabb45e8ba726629e22d8ed389c29b552f9140daf04a",
+        "size": 1256
+      },
+      {
+        "name": "tokenizer.json",
+        "url": "https://huggingface.co/oxide-lab/whisper-large-v3-turbo-GGUF/resolve/c49efeffcc0f2c63fc224755a6b533b68f107c01/tokenizer.json",
+        "sha256": "297b13372ac43916285644fb9687add3cc62ee2a1adb60da3dc25cc94c1871fd",
+        "size": 2710337
+      }
+    ]
   }
 }

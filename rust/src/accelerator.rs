@@ -276,7 +276,7 @@ pub trait Checkpoint {
     fn feed_forward(&self, name: &str, width: usize, hidden: usize) -> Result<Matrix>;
     fn qkv(&self, name: &str, width: usize) -> Result<Matrix>;
     fn dense(&self, key: &str) -> Result<Vec<f32>>;
-    fn q8(&self, name: &str, rows: usize, cols: usize) -> Result<Matrix>;
+    fn packed_linear(&self, name: &str, rows: usize, cols: usize) -> Result<Matrix>;
 }
 
 struct Weights<Q: xn::BackendQ> {
@@ -302,11 +302,11 @@ impl<Q: xn::BackendQ<T = f32>> Checkpoint for Weights<Q> {
             .dequantize()?)
     }
 
-    fn q8(&self, name: &str, rows: usize, cols: usize) -> Result<Matrix> {
+    fn packed_linear(&self, name: &str, rows: usize, cols: usize) -> Result<Matrix> {
         use xn::ModuleT;
         ensure!(
             rows > 0 && cols > 0 && cols.is_multiple_of(32),
-            "Invalid Q8_0 matrix"
+            "Invalid quantized matrix"
         );
         let linear = Q::linear_load(self.root.pp(name), cols, rows)?;
         Ok(device_op(self.root.device(), cols, rows, move |input| {

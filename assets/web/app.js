@@ -179,6 +179,7 @@ function showDetails(m) {
     ["Audio device", m.audio_device?.toUpperCase()],
     ["Q4_K projections", m.packed_q4k == null ? null : m.packed_q4k ? "Packed" : "Not packed"],
     ["Q8_0 projections", m.packed_q4k != null || m.packed_q8 == null ? null : m.packed_q8 ? "Packed" : "Not packed"],
+    ["Speculative decoding", m.draft_tokens ? `Up to ${m.draft_tokens} draft tokens` : null],
     ["Named voices", m.voices?.join(", ")],
     ["Streaming output", m.streaming_pcm ? "24 kHz mono PCM16 · speed 1" : null],
     ["Archive SHA-256", m.sha256],
