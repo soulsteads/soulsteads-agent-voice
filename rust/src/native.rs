@@ -123,6 +123,7 @@ impl Entry {
                 &self.weights(&root)?,
                 self.device,
                 self.packing,
+                self.speculation.is_some(),
             )?)),
             "rust-pocket" => Ok(Model::Flow(crate::local_tts::pocket(
                 &self.weights(&root)?,

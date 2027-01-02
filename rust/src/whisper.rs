@@ -2,7 +2,7 @@
 //! devices use Candle's Whisper transformer with the same mel and tokenizer.
 mod cached;
 use crate::accelerator::CandleDevice;
-use crate::speculative::{Mode, Plan};
+use crate::speculative::{Mode, Plan, lookup};
 use anyhow::{Context, Result, ensure};
 use candle_core::{DType, Device, Tensor};
 use candle_transformers::models::whisper::{
@@ -252,23 +252,6 @@ struct Draft {
     network: Option<Network>,
     tokens: usize,
     plan: Plan,
-}
-
-// Find the most recent matching suffix with a continuation. Only the
-// current audio window is searched. No model weights or prior users' text.
-fn lookup(tokens: &[u32], ngram: usize, limit: usize) -> &[u32] {
-    if tokens.len() <= ngram || limit == 0 {
-        return &[];
-    }
-    let pattern = &tokens[tokens.len() - ngram..];
-    let Some(at) = tokens[..tokens.len() - 1]
-        .windows(ngram)
-        .rposition(|p| p == pattern)
-    else {
-        return &[];
-    };
-    let start = at + ngram;
-    &tokens[start..(start + limit).min(tokens.len())]
 }
 
 // Include the target's correction at the first mismatch, or one additional
@@ -656,7 +639,7 @@ async fn whisper_turbo_gguf_round_trip() -> Result<()> {
 #[test]
 fn lookup_limits_suffix_and_never_reads_a_missing_continuation() {
     assert!(lookup(&[1, 2, 3], 2, 4).is_empty());
-    assert!(lookup(&[], 2, 4).is_empty());
+    assert!(lookup::<u32>(&[], 2, 4).is_empty());
     assert_eq!(lookup(&[1, 2, 9, 3, 1, 2, 7, 8, 1, 2], 2, 2), [7, 8]);
     assert_eq!(lookup(&[1, 2, 1], 1, 1), [2]);
     assert_eq!(lookup(&[5, 5, 5], 2, 4), [5]);

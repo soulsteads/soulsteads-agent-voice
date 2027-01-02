@@ -1,9 +1,14 @@
 //! Native speech engines. Both yield mono 24 kHz frames and stop on a failed send.
-use crate::{AudioDevice, accelerator::Hardware, gguf::Packing};
+use crate::{
+    AudioDevice,
+    accelerator::Hardware,
+    gguf::Packing,
+    speculative::{Mode, Plan},
+};
 use anyhow::{Context, Result, ensure};
 use ptts::{
     checkpoint::{Checkpoint, ResolveOptions},
-    flow_lm::{FlowLMState, NormalRng, StepInput},
+    flow_lm::{FlowLMState, NormalRng, Rng, StepInput},
     plan::{self, EosPolicy, FadeIn},
     preprocess::Lang,
     synth::{DeviceKind, Quant, Synth},
@@ -13,6 +18,9 @@ use ptts::{
 };
 use std::{io::Seek, path::Path};
 use xn::{Backend, BackendQ, Tensor, Unquantized};
+
+// 24 kHz mono at 12.5 frames per second, checked at load time.
+const FRAME_SAMPLES: usize = 1920;
 
 /// Streaming presets list their default speaker first.
 pub fn voices<'a>(family: &str, _config: &'a crate::Config) -> Option<Vec<&'a str>> {
@@ -41,6 +49,7 @@ pub fn phonon(
     path: &Path,
     device: AudioDevice,
     packing: Packing,
+    speculative: bool,
 ) -> Result<Box<dyn StreamingVoice>> {
     let root = path.parent().context("Missing Phonon directory")?;
     let mut file = crate::gguf::Reader::open(path)?;
@@ -49,7 +58,8 @@ pub fn phonon(
     let packed = packing.for_flow(&layout);
     // ptts's high-level builder has no WebGPU backend or packed Metal/Vulkan
     // variants. Use the same generic flow LM and codec as Pocket for those.
-    if packed == Packing::CpuBlocks
+    if speculative
+        || packed == Packing::CpuBlocks
         || file.translated()
         || device == AudioDevice::Webgpu
         || (packed == Packing::Q4K && device == AudioDevice::Cuda)
@@ -98,9 +108,12 @@ impl StreamingVoice for Synth {
         &self,
         text: &str,
         _voice: &str,
+        _spec: Option<&Plan>,
+        cancelled: &dyn Fn() -> bool,
         emit: &mut dyn FnMut(Vec<f32>) -> Result<()>,
     ) -> Result<()> {
         for frame in self.stream(text)? {
+            ensure!(!cancelled(), "Speech cancelled");
             emit(frame?)?;
         }
         Ok(())
@@ -164,6 +177,8 @@ pub trait StreamingVoice: Send {
         &self,
         text: &str,
         voice: &str,
+        spec: Option<&Plan>,
+        cancelled: &dyn Fn() -> bool,
         emit: &mut dyn FnMut(Vec<f32>) -> Result<()>,
     ) -> Result<()>;
 }
@@ -339,11 +354,85 @@ fn combined_readback<B: Backend>(
     Ok((samples, value))
 }
 
+// A rejected continuation ends this sentence, but the next sentence
+// must still draw the same seeded noise as single-frame decoding.
+struct FrameNoise {
+    source: NormalRng,
+    pending: std::collections::VecDeque<f32>,
+    cursor: usize,
+    ends: Vec<usize>,
+}
+
+impl FrameNoise {
+    fn new(source: NormalRng) -> Self {
+        Self {
+            source,
+            pending: Default::default(),
+            cursor: 0,
+            ends: Vec::new(),
+        }
+    }
+    fn end_frame(&mut self) {
+        self.ends.push(self.cursor);
+    }
+    fn commit(&mut self, frames: usize) {
+        self.pending.drain(..self.ends[frames - 1]);
+        self.ends.clear();
+        self.cursor = 0;
+    }
+}
+
+impl Rng for FrameNoise {
+    fn sample(&mut self) -> f32 {
+        if self.cursor == self.pending.len() {
+            self.pending.push_back(self.source.sample());
+        }
+        let v = self.pending[self.cursor];
+        self.cursor += 1;
+        v
+    }
+}
+
+fn verify_continuation(
+    eos: &mut EosPolicy,
+    scores: &[f32],
+    stop: impl Fn(f32) -> bool,
+) -> (usize, bool) {
+    for (i, &score) in scores.iter().enumerate() {
+        if eos.should_stop(stop(score)) {
+            return (i + 1, true);
+        }
+    }
+    (scores.len(), false)
+}
+
+fn join<B: Backend>(frames: &[Tensor<f32, B>], axis: usize) -> Result<Tensor<f32, B>> {
+    Ok(Tensor::cat(&frames.iter().collect::<Vec<_>>(), axis)?)
+}
+
+fn read_block<B: Backend>(
+    pcm: Tensor<f32, B>,
+    scores: Tensor<f32, B>,
+    count: usize,
+) -> Result<(Vec<f32>, Vec<f32>)> {
+    ensure!(
+        pcm.elem_count() == FRAME_SAMPLES * count && scores.elem_count() == count,
+        "Invalid 24 kHz codec block"
+    );
+    let n = pcm.elem_count();
+    let mut values =
+        Tensor::cat(&[&pcm.reshape((n,))?, &scores.reshape((count,))?], 0)?.to_vec()?;
+    let scores = values.split_off(n);
+    Ok((values, scores))
+}
+
 impl<Q: BackendQ<T = f32>> StreamingVoice for FlowModel<Q> {
     fn stream_audio(
         &self,
         text: &str,
         voice: &str,
+        spec: Option<&Plan>,
+        cancelled: &dyn Fn() -> bool,
         emit: &mut dyn FnMut(Vec<f32>) -> Result<()>,
     ) -> Result<()> {
         let tokenizer = self
@@ -353,7 +442,7 @@ impl<Q: BackendQ<T = f32>> StreamingVoice for FlowModel<Q> {
             .tokenizer
             .as_deref()
             .context("Missing voice tokenizer")?;
-        let (voice, chunks, mut rng, phonon) = match &self.voices {
+        let (voice, chunks, rng, phonon) = match &self.voices {
             Voices::Phonon(default) => {
                 let chunks = plan::chunks(
                     tokenizer,
@@ -386,7 +475,16 @@ impl<Q: BackendQ<T = f32>> StreamingVoice for FlowModel<Q> {
                 (speaker, chunks, NormalRng::new(0.7, 42)?, false)
             }
         };
+        let width = match spec.map(|p| &p.mode) {
+            Some(Mode::Codec { frames }) => *frames,
+            None => 1,
+            _ => anyhow::bail!("Expected a codec speculation plan"),
+        };
+        let mut rng = FrameNoise::new(rng);
+        let mut latents = Vec::new();
+        let mut logits = Vec::new();
         for chunk in chunks {
+            ensure!(!cancelled(), "Speech cancelled");
             let budget = voice.length + chunk.tokens.len() + chunk.frame_budget + 1;
             // Each utterance owns its writable cache. No dummy one-frame
             // transformer allocation before copying the immutable prefix.
@@ -399,23 +497,85 @@ impl<Q: BackendQ<T = f32>> StreamingVoice for FlowModel<Q> {
             let mut previous = None;
             let mut eos = EosPolicy::new(chunk.frames_after_eos);
             let mut fade = FadeIn::new(24000);
-            for _ in 0..chunk.frame_budget {
-                let input = previous
-                    .as_ref()
-                    .map_or(StepInput::Bos { batch: 1 }, StepInput::Latent);
-                let (latent, logit) = self
-                    .model
-                    .generate_step_parts(&mut state, input, &mut rng)?;
-                let decoded = self.model.decode_latent(&latent, &mut mimi)?;
-                let (mut samples, value) = read_frame(decoded, logit)?;
-                if phonon {
-                    fade.apply(&mut samples);
+            let mut remaining = chunk.frame_budget;
+            while remaining > 0 {
+                // Deliver the first frame immediately. Predict continuation only
+                // until EOS is observed, then finish the exact configured tail.
+                let count = if previous.is_none() || eos.saw_eos() {
+                    1
+                } else {
+                    width.min(remaining)
+                };
+                ensure!(!cancelled(), "Speech cancelled");
+                if count == 1 {
+                    let input = previous
+                        .as_ref()
+                        .map_or(StepInput::Bos { batch: 1 }, StepInput::Latent);
+                    let (latent, logit) = if !rng.pending.is_empty() {
+                        let step = self
+                            .model
+                            .generate_step_parts(&mut state, input, &mut rng)?;
+                        rng.end_frame();
+                        rng.commit(1);
+                        step
+                    } else {
+                        self.model
+                            .generate_step_parts(&mut state, input, &mut rng.source)?
+                    };
+                    let pcm = self.model.decode_latent(&latent, &mut mimi)?;
+                    previous = Some(latent);
+                    let (mut samples, score) = read_frame(pcm, logit)?;
+                    if phonon {
+                        fade.apply(&mut samples);
+                    }
+                    if let Some(plan) = spec {
+                        plan.record(0, 0, 1);
+                    }
+                    emit(samples)?;
+                    if eos.should_stop(self.model.eos_from_logit(&[score])) {
+                        break;
+                    }
+                    remaining -= 1;
+                    continue;
                 }
-                emit(samples)?;
-                if eos.should_stop(self.model.eos_from_logit(&[value])) {
+                latents.clear();
+                logits.clear();
+                for _ in 0..count {
+                    ensure!(!cancelled(), "Speech cancelled");
+                    let input = StepInput::Latent(
+                        latents
+                            .last()
+                            .or(previous.as_ref())
+                            .context("Missing previous speech frame")?,
+                    );
+                    let (latent, logit) = self
+                        .model
+                        .generate_step_parts(&mut state, input, &mut rng)?;
+                    latents.push(latent);
+                    logits.push(logit);
+                    rng.end_frame();
+                }
+                ensure!(!cancelled(), "Speech cancelled");
+                let block = join(&latents, 1)?;
+                previous = latents.pop();
+                let decoded = self.model.decode_latent(&block, &mut mimi)?;
+                let (samples, scores) = read_block(decoded, join(&logits, 0)?, count)?;
+                let (keep, done) =
+                    verify_continuation(&mut eos, &scores, |v| self.model.eos_from_logit(&[v]));
+                rng.commit(keep);
+                if let Some(plan) = spec {
+                    plan.record(count - 1, keep - 1, keep);
+                }
+                // No rejected frame reaches playback. The stale LM and codec
+                // caches are discarded with this sentence on early termination.
+                for frame in samples.as_chunks::<FRAME_SAMPLES>().0.iter().take(keep) {
+                    ensure!(!cancelled(), "Speech cancelled");
+                    emit(frame.to_vec())?;
+                }
+                if done {
                     break;
                 }
-                previous = Some(latent);
+                remaining -= count;
             }
         }
         Ok(())
@@ -425,6 +585,114 @@ impl<Q: BackendQ<T = f32>> StreamingVoice for FlowModel<Q> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn rollback_preserves_noise_for_the_next_sentence() -> Result<()> {
+        let mut rng = FrameNoise::new(NormalRng::new(0.3, 42)?);
+        let mut reference = NormalRng::new(0.3, 42)?;
+        for (generated, keep) in [(4, 2), (1, 1), (3, 1), (4, 4)] {
+            for frame in 0..generated {
+                for _ in 0..32 {
+                    let sample = rng.sample();
+                    if frame < keep {
+                        assert_eq!(sample, reference.sample());
+                    }
+                }
+                rng.end_frame();
+            }
+            rng.commit(keep);
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn discard_after_eos_but_keep_the_tail() {
+        for tail in 0..=4 {
+            for position in 0..=8 {
+                let mut eos = EosPolicy::new(tail);
+                let mut total = 0;
+                for start in (0..16).step_by(4) {
+                    let scores = (start..start + 4)
+                        .map(|i| if i >= position { 1. } else { 0. })
+                        .collect::<Vec<_>>();
+                    let (keep, done) = verify_continuation(&mut eos, &scores, |s| s > 0.5);
+                    total += keep;
+                    if done {
+                        break;
+                    }
+                }
+                assert_eq!(total, position + tail + 1);
+            }
+        }
+    }
+
+    #[test]
+    #[ignore = "requires installed Phonon and Pocket TTS"]
+    fn speculative_codec_matches_single_frames() -> Result<()> {
+        let mut config = crate::Config::default();
+        if let Some(dir) = std::env::var_os("VOICE_TEST_MODEL_DIR") {
+            config.model_dir = dir.into();
+        }
+        if let Ok(device) = std::env::var("VOICE_TEST_AUDIO_DEVICE") {
+            config.audio_device = serde_json::from_value(serde_json::json!(device))?;
+        }
+        let prefix = if cfg!(feature = "onnx") { "rust-" } else { "" };
+        let ids = [("phonon-31m-en", "default"), ("pocket-tts", "alba")];
+        for (name, _) in ids {
+            config
+                .speculative
+                .insert(format!("{prefix}{name}"), toml::from_str("codec_frames=4")?);
+        }
+        let app = crate::Service::new(config)?;
+        for (name, voice) in ids {
+            let id = format!("{prefix}{name}");
+            let entry = &app.models[&id];
+            let crate::native::Model::Flow(model) = entry.load(&id, &app.config, "en")? else {
+                unreachable!()
+            };
+            let run = |spec| -> Result<Vec<f32>> {
+                let start = std::time::Instant::now();
+                let mut pcm = Vec::new();
+                model.stream_audio(
+                    "The sky is blue and the sun is shining today.",
+                    voice,
+                    spec,
+                    &|| false,
+                    &mut |samples| {
+                        assert_eq!(samples.len(), 1920);
+                        assert!(samples.iter().all(|v| v.is_finite()));
+                        pcm.extend(samples);
+                        Ok(())
+                    },
+                )?;
+                eprintln!(
+                    "{id} speculation={} time={:?} samples={}",
+                    spec.is_some(),
+                    start.elapsed(),
+                    pcm.len()
+                );
+                Ok(pcm)
+            };
+            let expected = run(None)?;
+            let actual = run(entry.speculation.as_ref())?;
+            let counts = entry.speculation.as_ref().unwrap().report();
+            eprintln!("{counts}");
+            assert!(expected.len() > 24000);
+            assert_eq!(actual.len(), expected.len());
+            assert_eq!(counts["committed"], actual.len() / 1920);
+            assert!(counts["codec_passes"].as_u64() < counts["committed"].as_u64());
+            assert_eq!(expected[..1920], actual[..1920]);
+            let energy = expected.iter().map(|x| x * x).sum::<f32>();
+            let error = expected
+                .iter()
+                .zip(actual)
+                .map(|(a, b)| (a - b).powi(2))
+                .sum::<f32>();
+            eprintln!("relative RMS error {}", (error / energy).sqrt());
+            assert!(error < energy * 1e-4, "{id} changed audio");
+        }
+        Ok(())
+    }
 
     #[test]
     fn combined_frame_keeps_stop_signal_out_of_audio() -> Result<()> {

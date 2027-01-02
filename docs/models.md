@@ -73,6 +73,28 @@ curl -fsS --no-buffer http://127.0.0.1:8765/v1/audio/speech \
 
 Read the response as 24 kHz mono signed little-endian PCM16. HTTP chunk boundaries can split samples. WAV, MP3 and other encoded responses wait for the complete utterance. A client disconnect or an interrupted live turn drops the playback queue and stops generation at the next audio callback. Initial model loading and a running inference step can still take time. A failure after audio starts terminates the stream.
 
+## Speculative TTS decoding
+
+Enable speculation per model in the server TOML. Existing clients keep sending the same `/v1/audio/speech` requests. See [examples/speculative.toml](../examples/speculative.toml) for all settings. Remove a model’s section and restart the server to disable speculation.
+
+```toml
+[speculative.phonon-31m-en]
+codec_frames = 3
+
+[speculative.pocket-tts]
+codec_frames = 3
+```
+
+**Phonon and Pocket TTS** predict that speech will continue for a short block. The Rust flow model still generates each continuous latent in order. The causal Mimi codec decodes 2–4 frames together and the server checks the model’s end-of-speech scores before releasing PCM. Each sentence keeps its usual trailing frames. Unused noise from discarded frames is replayed at the next sentence so its random seed sequence stays aligned.
+
+The first 80 ms frame goes straight to playback. Later frames can arrive in bursts. The server checks for cancellation between model steps and between audio callbacks. Try `codec_frames = 2` for voice conversations, and measure larger blocks on longer recordings. A larger block can increase gaps between updates or do extra work near the end of speech.
+
+These modes run on the selected [audio device](hardware.md) with no auxiliary model. Phonon uses the same generic Rust flow implementation as Pocket when enabled. The default Phonon implementation can use a different precision or scheduling strategy. Compare sound, time to first audio and total time on your target machine. Fewer codec calls can still be slower on CPU.
+
+**Chatterbox Original and Turbo** support [speech token lookup](onnx.md#chatterbox-speech) in ONNX builds. This method can skip language model calls when earlier speech tokens repeat.
+
+**Measurements.** Model details, `/api/library` and `/v1/models` expose cumulative counters under `speculative`. For flow voices, `target_passes` counts latent steps and `codec_passes` counts Mimi calls. Each block proposes up to `codec_frames - 1` additional frames. The server counts retained extra frames as `accepted` and all retained frames as `committed`. For Chatterbox, the units are speech tokens and target language model passes. Counters reset at server restart.
+
 ## NVIDIA Nemotron 3.5 ASR Streaming 0.6B
 
 The default Rust build accepts `nemotron-3.5-asr-streaming-0.6b`. An ONNX-enabled build uses `rust-nemotron-3.5-asr-streaming-0.6b` for the same Rust engine. This is a local recognizer distinct from the [separately hosted Transcribe 30B model](gguf.md#nemotron-35-transcribe-30b-gguf). Use the [NVIDIA model card](https://huggingface.co/nvidia/nemotron-3.5-asr-streaming-0.6b) to review its license and the quality tiers for 40 locales. The installer verifies NVIDIA’s 742 MB Q8_0 GGUF at a pinned revision. Eligible CPU projections stay packed by default. Allow several GB of RAM if you choose FP32. No NeMo, Python, ONNX Runtime or external process is used.

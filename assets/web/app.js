@@ -169,6 +169,8 @@ $("#close").onclick = () => details.close();
 function showDetails(m) {
   const spec = m.speculative;
   const mode = spec?.method === "rnnt_blank" ? `Blank prediction · up to ${spec.blank_frames} frames`
+    : spec?.method === "codec_continuation" ? `Speech continuation · up to ${spec.codec_frames} frames`
+    : spec?.method === "speech_lookup" ? `Speech token lookup · match ${spec.lookup_ngram}, draft up to ${spec.draft_tokens}`
     : spec?.method === "whisper_lookup" ? `Match ${spec.lookup_ngram} tokens · draft up to ${spec.draft_tokens}`
     : m.draft_tokens ? `Up to ${m.draft_tokens} draft tokens` : null;
   const status = m.configured ? "Configured" : m.installed ? "Installed" : "Available";
@@ -186,7 +188,8 @@ function showDetails(m) {
     ["Speculative decoding", mode],
     ["Draft weights", spec?.draft_ready === false ? "Missing" : null],
     ["Accepted proposals", spec?.proposed ? `${spec.accepted} of ${spec.proposed} (${Math.round(100 * spec.accepted / spec.proposed)}%)` : null],
-    ["Target passes", spec?.target_passes],
+    [spec?.method === "codec_continuation" ? "Flow model steps" : "Target passes", spec?.target_passes],
+    ["Codec passes", spec?.codec_passes],
     ["Timestamps", m.timestamps ? (m.diarization ? "Words, segments and speaker labels" : "Word and segment estimates") : null],
     ["Named voices", m.voices?.join(", ")],
     ["Streaming output", m.streaming_pcm ? "24 kHz mono PCM16 · speed 1" : null],

@@ -72,6 +72,21 @@ cargo test --release --locked --bin soulsteads-voice -- --ignored --nocapture --
 
 For Whisper, set `VOICE_TEST_CANDLE_DEVICE=cuda` with `--features candle-cuda` or `VOICE_TEST_CANDLE_DEVICE=metal` with `--features metal`. For Nemotron use the hardware device flags below. Both tests default to CPU. Use the [example configuration](../examples/speculative.toml) to compare warm requests on your own recordings.
 
+### Verify speculative speech
+
+Install Phonon Q8, Pocket TTS and Whisper Tiny English for the native tests. The codec test compares the first frame, duration and relative waveform error against single-frame synthesis using the same flow engine. Set `VOICE_TEST_AUDIO_DEVICE` and enable its [build feature](hardware.md) to check an accelerator. The HTTP test streams PCM, requests WAV and transcribes both voices back through the API.
+
+```sh
+cargo test --release --locked --bin soulsteads-voice -- --ignored --nocapture --test-threads=1 \
+  speculative_codec_matches_single_frames speculative_tts_http_round_trip
+```
+
+With both Chatterbox bundles installed, run the following comparison. Each test seeds the request history with a previously generated phrase and deliberately corrupts one token to exercise rejection and cache rollback. It checks that all speech IDs match ordinary decoding. This tests a high-repetition case. It does not estimate typical lookup acceptance.
+
+```sh
+cargo test --locked --features onnx --bin soulsteads-voice speculative_speech_ -- --ignored --nocapture --test-threads=1
+```
+
 ## Verify streaming on a device
 
 To require hardware in the two streaming tests, preinstall Nemotron, Piper, Whisper Tiny English, Phonon and Pocket TTS in `VOICE_TEST_MODEL_DIR`, then run the following tests.

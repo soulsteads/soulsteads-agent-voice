@@ -16,3 +16,19 @@ draft_tokens = 3
 # Check up to four frames inside the current streaming chunk.
 [speculative."nemotron-3.5-asr-streaming-0.6b"]
 blank_frames = 4
+
+# Predict continuation and decode up to three 80 ms frames together.
+[speculative.phonon-31m-en]
+codec_frames = 3
+
+[speculative.pocket-tts]
+codec_frames = 3
+
+# For builds with the onnx feature, uncomment either or both sections.
+# [speculative.chatterbox]
+# lookup_ngram = 2
+# draft_tokens = 3
+
+# [speculative.chatterbox-turbo]
+# lookup_ngram = 2
+# draft_tokens = 3

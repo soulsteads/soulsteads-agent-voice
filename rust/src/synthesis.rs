@@ -134,13 +134,14 @@ pub fn start(
         };
         app.infer(&name, "tts", "", |model| {
             ensure!(!cancelled(), "Speech cancelled");
+            let spec = app.models[&name].speculation.as_ref();
             match model {
                 #[cfg(feature = "onnx")]
                 native::Model::Onnx(onnx::Model::Chatterbox(engine)) => {
                     let samples = reference
                         .as_deref()
                         .ok_or_else(|| anyhow::anyhow!("Missing reference audio"))?;
-                    engine.synthesize(&text, samples, cancelled, emit)
+                    engine.synthesize(&text, samples, spec, cancelled, emit)
                 }
                 #[cfg(feature = "candle-tts")]
                 native::Model::VibeVoice(m) => {
@@ -151,7 +152,7 @@ pub fn start(
                     })?;
                     Ok(())
                 }
-                native::Model::Flow(m) => m.stream_audio(&text, &voice, emit),
+                native::Model::Flow(m) => m.stream_audio(&text, &voice, spec, cancelled, emit),
                 _ => anyhow::bail!("Expected a streaming speech model"),
             }
         })

@@ -49,3 +49,13 @@ test("speculative decoding shows the active method and observed counters", () =>
   assert.doesNotMatch(lookup, /Accepted proposals|Draft weights/);
   assert.match(render({ method: "whisper_draft", draft_tokens: 3, draft_ready: false }), /Missing/);
 });
+
+test("TTS details distinguish codec batching from speech token verification", () => {
+  const flow = detailsHtml(null, null, {method: "codec_continuation", codec_frames: 3, target_passes: 16, codec_passes: 6});
+  assert.match(flow, /Speech continuation · up to 3 frames/);
+  assert.match(flow, /Flow model steps<\/dt><dd>16/);
+  assert.match(flow, /Codec passes<\/dt><dd>6/);
+  const speech = detailsHtml(null, null, {method: "speech_lookup", lookup_ngram: 2, draft_tokens: 4});
+  assert.match(speech, /Speech token lookup · match 2, draft up to 4/);
+  assert.doesNotMatch(speech, /Codec passes/);
+});

@@ -718,6 +718,38 @@ async fn streaming_speech_round_trip() -> Result<()> {
     check_streaming_speech(app, "phonon-31m-en", "pocket-tts").await
 }
 
+#[tokio::test]
+#[ignore = "requires installed Phonon, Pocket and Whisper Tiny English"]
+async fn speculative_tts_http_round_trip() -> Result<()> {
+    let mut config = Config::default();
+    if let Some(dir) = std::env::var_os("VOICE_TEST_MODEL_DIR") {
+        config.model_dir = dir.into();
+    }
+    let prefix = if cfg!(feature = "onnx") { "rust-" } else { "" };
+    for id in ["phonon-31m-en", "pocket-tts"] {
+        config
+            .speculative
+            .insert(format!("{prefix}{id}"), toml::from_str("codec_frames=3")?);
+    }
+    let app = Arc::new(Service::new(config)?);
+    check_streaming_speech(app.clone(), "phonon-31m-en", "pocket-tts").await?;
+    let models = models(State(app)).await.0;
+    for id in ["phonon-31m-en", "pocket-tts"] {
+        let id = format!("{prefix}{id}");
+        let item = models["data"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|m| m["id"] == id)
+            .unwrap();
+        let spec = &item["speculative"];
+        assert_eq!(spec["method"], "codec_continuation");
+        assert!(spec["accepted"].as_u64().unwrap() > 0);
+        assert!(spec["codec_passes"].as_u64() < spec["target_passes"].as_u64());
+    }
+    Ok(())
+}
+
 #[cfg(feature = "webgpu")]
 #[tokio::test]
 #[ignore = "requires a wgpu adapter, Phonon Q8, Pocket TTS and Whisper Tiny English"]

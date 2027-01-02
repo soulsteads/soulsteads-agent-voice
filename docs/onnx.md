@@ -61,7 +61,23 @@ curl -fsS http://127.0.0.1:8765/v1/audio/speech \
   -o reply.wav
 ```
 
-Choose `chatterbox` for Original or `chatterbox-turbo` for Turbo. Only Turbo supports expressive tags such as `[laugh]` and `[chuckle]`. Both accept speed 1 and produce 24 kHz mono speech. With `response_format: "pcm"`, playback receives each completed text segment as it becomes available. A short prompt returns one segment. Interruptions can stop generation between speech tokens. This integration omits the separate PerTh watermarking step.
+Choose `chatterbox` for Original or `chatterbox-turbo` for Turbo. Only Turbo supports expressive tags such as `[laugh]` and `[chuckle]`. Both accept speed 1 and produce 24 kHz mono speech. With `response_format: "pcm"`, playback receives each completed text segment as it becomes available. A short prompt returns one segment. Interruptions can stop generation between language model calls. This integration omits the separate PerTh watermarking step.
+
+To enable speculative decoding for either model, add its section to the server configuration.
+
+```toml
+[speculative.chatterbox]
+lookup_ngram = 2
+draft_tokens = 3
+
+[speculative.chatterbox-turbo]
+lookup_ngram = 2
+draft_tokens = 3
+```
+
+Rust matches the last `lookup_ngram` speech token IDs against earlier audio codes in this chunk and the previous chunk of this request. It proposes up to `draft_tokens` following IDs. Both settings accept 1–8, with a default draft length of 3. The ONNX language model verifies the block in one call on the configured provider. Rust applies the repetition penalty in order and retains only the matching prefix and the target’s first correction. A stop token ends generation immediately. A miss runs the regular one-token step.
+
+Speech codes may differ even when words repeat. Check [proposal acceptance and target passes](models.md#speculative-tts-decoding) on your recordings. The short history is discarded after the request. No draft checkpoint is required.
 
 The first request loads all four graphs. Allow a longer client timeout for cold starts, especially with Original on CPU. Voice keeps the model and the most recent reference conditioning in memory until you unload the model or stop the service.
 

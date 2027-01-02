@@ -52,7 +52,7 @@ For `nemotron-3.5-asr-streaming-0.6b`, set `blank_frames` from 2 to 4. A blank a
 
 The web library shows proposal acceptance and target passes in model details. The `speculative` object in `/v1/models`, `/api/library` and the hardware inventory reports the method and limits. Server counters accumulate per model until restart. Compare changes in `accepted`, `proposed`, `committed` and `target_passes` across identical recordings. Whisper counts generated text tokens and Nemotron counts joiner decisions including blanks. Passes exclude encoding and Whisper’s initial language check.
 
-Measure warm end-to-end latency too. A same-size draft can cost more than the passes it saves, even with high acceptance. Benchmark against the same target with speculation disabled. These settings apply to the two Rust ASR decoders above. Nemotron 30B uses its separate server settings below.
+Measure warm end-to-end latency too. A same-size draft can cost more than the passes it saves, even with high acceptance. Benchmark against the same target with speculation disabled. For speech generation, see [speculative TTS decoding](models.md#speculative-tts-decoding). Nemotron 30B uses its separate server settings below.
 
 ## Convert Pocket TTS
 

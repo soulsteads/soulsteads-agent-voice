@@ -1,6 +1,9 @@
 //! English Chatterbox and Chatterbox Turbo, using the four exported ONNX
 //! graphs. Only reference conditioning survives between synthesis requests.
-use crate::{Bundle, Config, Error, bad, onnx};
+use crate::{
+    Bundle, Config, Error, bad, onnx,
+    speculative::{Mode, Plan, lookup},
+};
 use anyhow::{Context, Result, ensure};
 use ort::{
     session::Session,
@@ -147,6 +150,7 @@ impl Engine {
         &mut self,
         text: &str,
         samples: &[f32],
+        spec: Option<&Plan>,
         cancelled: &dyn Fn() -> bool,
         emit: &mut dyn FnMut(Vec<f32>) -> Result<()>,
     ) -> Result<()> {
@@ -155,6 +159,7 @@ impl Engine {
         }
         let voice = self.voice.as_ref().context("Missing voice")?;
 
+        let mut draft = SpeechDraft::new(spec)?;
         for chunk in chunks(text) {
             let encoded = self
                 .tokenizer
@@ -171,6 +176,7 @@ impl Engine {
                 self.turbo,
                 ids,
                 &voice.prefix,
+                &mut draft,
                 cancelled,
             )?;
             ensure!(!cancelled(), "Speech cancelled");
@@ -236,12 +242,134 @@ fn next_token(scores: &[f32], seen: &[bool]) -> Result<i64> {
     Ok(best.context("No valid speech logits")?.0)
 }
 
+// Limit prompt lookup to this request. A chunk can borrow a continuation
+// from the last chunk, but the target starts with fresh KV and penalties.
+struct SpeechDraft<'a> {
+    plan: Option<&'a Plan>,
+    history: Vec<i64>,
+    ngram: usize,
+    limit: usize,
+}
+
+impl<'a> SpeechDraft<'a> {
+    fn new(plan: Option<&'a Plan>) -> Result<Self> {
+        let (ngram, limit) = match plan.map(|p| &p.mode) {
+            Some(Mode::SpeechLookup { ngram, tokens }) => (*ngram, *tokens),
+            None => (0, 0),
+            _ => anyhow::bail!("Expected Chatterbox token lookup"),
+        };
+        Ok(Self {
+            plan,
+            history: Vec::new(),
+            ngram,
+            limit,
+        })
+    }
+
+    fn propose(&self, step: usize) -> &[i64] {
+        if step < self.ngram {
+            return &[];
+        }
+        lookup(
+            &self.history,
+            self.ngram,
+            self.limit.min(MAX_TOKENS - step - 1),
+        )
+    }
+}
+
+// Original's embedding graph uses the input length to distinguish
+// text prefill from speech. Embed speech IDs individually at their true
+// positions, then verify the entire block in one language-model call.
+fn embed_step(
+    embed: &mut Session,
+    turbo: bool,
+    ids: &[i64],
+    step: usize,
+    values: &mut Vec<f32>,
+) -> Result<()> {
+    let n = ids.len();
+    let mut inputs = ort::inputs!["input_ids" => Tensor::from_array(([1,n], ids.to_vec()))?];
+    if !turbo {
+        let positions = if step == 0 {
+            ids.iter()
+                .enumerate()
+                .map(|(i, &id)| if id >= START { 0 } else { i as i64 - 1 })
+                .collect()
+        } else {
+            vec![step as i64]
+        };
+        inputs.push((
+            "position_ids".into(),
+            Tensor::from_array(([1, n], positions))?.into(),
+        ));
+        inputs.push((
+            "exaggeration".into(),
+            Tensor::from_array(([1], vec![0.5_f32]))?.into(),
+        ));
+    }
+    let embedded = embed.run(inputs)?;
+    let (_, embeddings) = embedded
+        .get("inputs_embeds")
+        .context("Missing token embeddings")?
+        .try_extract_tensor::<f32>()?;
+    ensure!(embeddings.len() == n * WIDTH, "Invalid token embeddings");
+    values.extend_from_slice(embeddings);
+    Ok(())
+}
+
+// The ONNX present tensors are [batch, heads, time, width]. A flat
+// truncation would leave rejected positions at the end of every head.
+fn keep_prefix(value: DynValue, total: usize, keep: usize) -> Result<DynValue> {
+    if keep == total {
+        return Ok(value);
+    }
+    let (dims, data) = value.try_extract_tensor::<f32>()?;
+    ensure!(
+        keep < total && dims[..] == [1, 16, total as i64, 64],
+        "Unexpected Chatterbox KV shape"
+    );
+    let mut out = Vec::with_capacity(16 * keep * 64);
+    for head in data.chunks_exact(total * 64) {
+        out.extend_from_slice(&head[..keep * 64]);
+    }
+    Ok(Tensor::from_array(([1, 16, keep, 64], out))?.into_dyn())
+}
+
+// Update the repetition penalty after each accepted token, including
+// inside a block. The correction or bonus is input to the next pass.
+fn verify(
+    logits: &[f32],
+    proposed: &[i64],
+    seen: &mut [bool],
+    generated: &mut Vec<i64>,
+) -> Result<(usize, bool)> {
+    let rows = proposed.len() + 1;
+    let start = logits
+        .len()
+        .checked_sub(rows * seen.len())
+        .context("Missing Chatterbox verification rows")?;
+    for (i, row) in logits[start..].chunks_exact(seen.len()).enumerate() {
+        let token = next_token(row, seen)?;
+        if token == STOP {
+            return Ok((i, true));
+        }
+        seen[token as usize] = true;
+        generated.push(token);
+        if proposed.get(i) != Some(&token) {
+            return Ok((i, false));
+        }
+    }
+    unreachable!("last row always ends verification")
+}
+
 fn generate(
     embed: &mut Session,
     language: &mut Session,
     turbo: bool,
-    mut ids: Vec<i64>,
+    ids: Vec<i64>,
     prefix: &[f32],
+    draft: &mut SpeechDraft<'_>,
     cancelled: &dyn Fn() -> bool,
 ) -> Result<Vec<i64>> {
     let mut cache = Vec::new();
@@ -259,39 +387,27 @@ fn generate(
     seen[START as usize] = true;
     let mut generated = Vec::new();
     let mut offset = 0;
-    for step in 0..MAX_TOKENS {
+    while generated.len() < MAX_TOKENS {
         ensure!(!cancelled(), "Speech cancelled");
-        let n = ids.len();
-        let mut inputs = ort::inputs!["input_ids" => Tensor::from_array(([1,n], ids.clone()))?];
-        if !turbo {
-            let positions = if step == 0 {
-                ids.iter()
-                    .enumerate()
-                    .map(|(i, &id)| if id >= START { 0 } else { i as i64 - 1 })
-                    .collect()
-            } else {
-                vec![step as i64]
-            };
-            inputs.push((
-                "position_ids".into(),
-                Tensor::from_array(([1, n], positions))?.into(),
-            ));
-            inputs.push((
-                "exaggeration".into(),
-                Tensor::from_array(([1], vec![0.5_f32]))?.into(),
-            ));
-        }
-        let embedded = embed.run(inputs)?;
-        let (_, values) = embedded
-            .get("inputs_embeds")
-            .context("Missing token embeddings")?
-            .try_extract_tensor::<f32>()?;
-        ensure!(values.len() == n * WIDTH, "Invalid token embeddings");
-        let values = if step == 0 {
-            [prefix, values].concat()
+        let step = generated.len();
+        let proposed = draft.propose(step);
+        let count = proposed.len();
+        let mut values = Vec::new();
+        if step == 0 {
+            values.extend_from_slice(prefix);
+            embed_step(embed, turbo, &ids, 0, &mut values)?;
         } else {
-            values.to_vec()
-        };
+            values.reserve((1 + count) * WIDTH);
+            for (i, token) in generated[step - 1..].iter().chain(proposed).enumerate() {
+                embed_step(
+                    embed,
+                    turbo,
+                    std::slice::from_ref(token),
+                    step + i,
+                    &mut values,
+                )?;
+            }
+        }
         let seq = values.len() / WIDTH;
         let total = offset + seq;
         let mut inputs = ort::inputs![
@@ -317,20 +433,24 @@ fn generate(
             shape.last() == Some(&(seen.len() as i64)) && logits.len() >= seen.len(),
             "Invalid speech logits"
         );
-        let next = next_token(&logits[logits.len() - seen.len()..], &seen)?;
-        if next == STOP {
+        let (accepted, done) = verify(logits, proposed, &mut seen, &mut generated)?;
+        if let Some(plan) = draft.plan {
+            plan.record(count, accepted, generated.len() - step);
+            draft.history.extend_from_slice(&generated[step..]);
+        }
+        if done {
             ensure!(!generated.is_empty(), "No Chatterbox speech tokens");
+            if draft.plan.is_some() {
+                draft.history.clone_from(&generated);
+            }
             return Ok(generated);
         }
-        seen[next as usize] = true;
-        generated.push(next);
-        ids.clear();
-        ids.push(next);
-        offset = total;
+        offset = total - (count - accepted);
         for (_, name, value) in &mut cache {
-            *value = out
+            let present = out
                 .remove(name.as_str())
                 .context("Missing Chatterbox decoder state")?;
+            *value = keep_prefix(present, total, offset)?;
         }
     }
     anyhow::bail!("Chatterbox generation exceeded its token budget")
@@ -339,6 +459,123 @@ fn generate(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn verify_penalizes_repeats_and_discards_untrusted_rows() -> Result<()> {
+        let mut seen = [false; 3];
+        let mut generated = Vec::new();
+        let logits = [0., 1., 0., 0., 1., 0.9, 5., 0., 0.];
+        assert_eq!(
+            verify(&logits, &[1, 1], &mut seen, &mut generated)?,
+            (1, false)
+        );
+        assert_eq!(generated, [1, 2]);
+        assert_eq!(seen, [false, true, true]);
+        assert!(verify(&logits[..3], &[1], &mut seen, &mut generated).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn speech_lookup_is_local_and_leaves_room_for_correction() -> Result<()> {
+        let plan = Plan::new(Mode::SpeechLookup {
+            ngram: 2,
+            tokens: 4,
+        });
+        let mut d = SpeechDraft::new(Some(&plan))?;
+        d.history = vec![1, 2, 3, 4, 5, 6, 1, 2];
+        assert!(d.propose(1).is_empty());
+        assert_eq!(d.propose(2), [3, 4, 5, 6]);
+        assert_eq!(d.propose(MAX_TOKENS - 2), [3]);
+        assert!(d.propose(MAX_TOKENS - 1).is_empty());
+        assert!(SpeechDraft::new(Some(&plan))?.propose(2).is_empty());
+        Ok(())
+    }
+
+    #[test]
+    fn verification_stops_before_vocoder_eos() -> Result<()> {
+        let width = STOP as usize + 1;
+        let mut logits = vec![-1.; width * 3];
+        logits[3] = 10.;
+        logits[width + STOP as usize] = 20.;
+        logits[2 * width + 1] = 3.;
+        let mut tokens = vec![];
+        assert_eq!(
+            verify(&logits, &[3, 1], &mut vec![false; width], &mut tokens)?,
+            (1, true)
+        );
+        assert_eq!(tokens, [3]);
+        Ok(())
+    }
+
+    // Repeated chunks exercise a fully matching draft. Force one incorrect
+    // continuation to also exercise rollback of each layer's attention heads.
+    fn compare_speech_tokens(name: &str) -> Result<()> {
+        let mut cfg = Config::default();
+        if let Some(dir) = std::env::var_os("VOICE_TEST_MODEL_DIR") {
+            cfg.model_dir = dir.into();
+        }
+        cfg.speculative.insert(
+            name.into(),
+            toml::from_str("lookup_ngram=2\ndraft_tokens=3")?,
+        );
+        let app = crate::Service::new(cfg)?;
+        let entry = &app.models[name];
+        let crate::native::Model::Onnx(onnx::Model::Chatterbox(mut model)) =
+            entry.load(name, &app.config, "en")?
+        else {
+            unreachable!()
+        };
+        let samples = reference(&app.config, &entry.bundle, "default")?;
+        let voice = Voice::encode(&mut model.encoder, &samples)?;
+        let ids = model
+            .tokenizer
+            .encode("The sky is blue.", true)
+            .unwrap()
+            .get_ids()
+            .iter()
+            .copied()
+            .map(i64::from)
+            .collect::<Vec<_>>();
+        let mut run = |draft: &mut SpeechDraft<'_>| {
+            let start = std::time::Instant::now();
+            let tokens = generate(
+                &mut model.embed,
+                &mut model.language,
+                model.turbo,
+                ids.clone(),
+                &voice.prefix,
+                draft,
+                &|| false,
+            )?;
+            eprintln!("{name}: {} tokens in {:?}", tokens.len(), start.elapsed());
+            Ok::<_, anyhow::Error>(tokens)
+        };
+        let expected = run(&mut SpeechDraft::new(None)?)?;
+        assert!(expected.len() > 8);
+        let mut draft = SpeechDraft::new(entry.speculation.as_ref())?;
+        draft.history = expected.clone();
+        draft.history[3] = (expected[3] + 1) % START;
+        let actual = run(&mut draft)?;
+        let counts = entry.speculation.as_ref().unwrap().report();
+        eprintln!("{counts}");
+        assert_eq!(actual, expected);
+        assert!(counts["accepted"].as_u64().unwrap() > 0);
+        assert!(counts["proposed"].as_u64() > counts["accepted"].as_u64());
+        assert!(counts["target_passes"].as_u64().unwrap() < expected.len() as u64);
+        Ok(())
+    }
+
+    #[test]
+    #[ignore = "requires installed Chatterbox Original"]
+    fn speculative_speech_original() -> Result<()> {
+        compare_speech_tokens("chatterbox")
+    }
+
+    #[test]
+    #[ignore = "requires installed Chatterbox Turbo"]
+    fn speculative_speech_turbo() -> Result<()> {
+        compare_speech_tokens("chatterbox-turbo")
+    }
 
     #[test]
     fn chunks_prefer_sentences_and_preserve_utf8() {
