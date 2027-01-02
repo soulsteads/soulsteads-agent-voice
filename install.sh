@@ -144,9 +144,9 @@ fi
 check_destinations
 build_voice </dev/null
 if [[ $mode == ask ]] && manager_available && { true </dev/tty; } 2>/dev/null; then
-  printf 'Enable and start Voice now (restart if running)? [Y/n] ' >/dev/tty
+  printf 'Enable and start Voice now (restart if running)? [y/N] ' >/dev/tty
   if read -r answer </dev/tty; then
-    case $answer in ''|[yY]|[yY][eE][sS]) mode=start ;; esac
+    case $answer in [yY]|[yY][eE][sS]) mode=start ;; esac
   fi
 fi
 
