@@ -1,9 +1,12 @@
 """Exercise the piped installer without a network, compiler or login service."""
+import fcntl
 import os
 from pathlib import Path
 import plistlib
+import select
 import subprocess
 import tempfile
+import termios
 import unittest
 
 INSTALLER = (Path(__file__).resolve().parents[1] / "install.sh").read_text()
@@ -44,14 +47,14 @@ chmod +x "$2/release/soulsteads-voice" """)
 test "$1" = --user
 case "$*" in
   *UnitPath*) test "${OFFLINE:-}" != yes ;;
-  *FragmentPath*) echo "$UNIT" ;;
+  *FragmentPath*) echo "${FRAGMENT:-$UNIT}" ;;
   *DropInPaths*) echo "${OVERRIDE:-}" ;;
   *MainPID*) echo 1234 ;;
 esac""")
         self.stub("launchctl", """
 case "$*" in
   print*/*/*) test -e "$HOME/loaded" || exit 1
-    echo "path = $HOME/Library/LaunchAgents/com.soulsteads.voice.plist"
+    echo "path = ${FRAGMENT:-$HOME/Library/LaunchAgents/com.soulsteads.voice.plist}"
     echo "pid = 1234" ;;
   bootstrap*) touch "$HOME/loaded" ;;
 esac""")
@@ -100,8 +103,15 @@ esac""")
 
     def test_protect_existing_files_and_overrides(self):
         self.install("--no-start")
-        self.env["OVERRIDE"] = "local.conf"
-        self.install("--start", success=False)
+        original = self.exe.read_bytes()
+        self.env["VERSION"] = "2"
+        for key, value in [("OVERRIDE", "local.conf"), ("FRAGMENT", "/other/unit")]:
+            with self.subTest(conflict=key):
+                self.env[key] = value
+                self.install("--start", success=False)
+                del self.env[key]
+                self.assertEqual(original, self.exe.read_bytes())
+        self.assertNotIn("systemctl --user enable", self.log.read_text())
         self.assertNotIn("systemctl --user restart", self.log.read_text())
         self.unit.write_text("custom")
         self.install("--start", success=False)
@@ -113,11 +123,63 @@ esac""")
         self.install("--no-start", success=False)
         self.assertTrue(self.exe.is_symlink())
 
+    def test_fresh_conflict_leaves_no_service_or_cli(self):
+        self.env["OVERRIDE"] = "local.conf"
+        self.install("--start", success=False)
+        self.assertFalse(self.unit.exists())
+        self.assertFalse(self.exe.exists())
+        self.assertEqual(list(self.unit.parent.glob(".voice-service.*")), [])
+
     def test_missing_manager_does_not_report_readiness(self):
         self.env["OFFLINE"] = "yes"
         output = self.install("--start", success=False)
+        self.assertFalse(self.exe.exists())
         self.assertIn("foreground", output)
         self.assertNotIn("http://127.0.0.1", output)
+
+    def test_mac_preparation_does_not_enroll_at_login(self):
+        self.env["OS"] = "Darwin"
+        agent = self.home / "Library/LaunchAgents/com.soulsteads.voice.plist"
+        self.install("--no-start")
+        prepared = self.home / ".soulsteads/com.soulsteads.voice.plist"
+        self.assertEqual(plistlib.loads(prepared.read_bytes())["Label"], "com.soulsteads.voice")
+        self.assertFalse(agent.exists())
+        self.install()
+        self.assertFalse(agent.exists())
+        self.assertTrue(self.exe.exists())
+        self.assertNotIn("launchctl bootstrap", self.log.read_text())
+        self.install("--start")
+        self.assertTrue(agent.is_file())
+        original = agent.stat().st_ino
+        self.log.write_text("")
+        self.env["VERSION"] = "2"
+        self.install("--no-start")
+        self.assertEqual(agent.stat().st_ino, original)
+        self.assertIn("voice-2", self.exe.read_text())
+        self.assertNotIn("launchctl", self.log.read_text())
+
+    def test_mac_declining_at_terminal_leaves_login_disabled(self):
+        self.env["OS"] = "Darwin"
+        master, slave = os.openpty()
+        self.addCleanup(os.close, master)
+        self.addCleanup(os.close, slave)
+
+        def attach_terminal():
+            os.setsid()
+            fcntl.ioctl(slave, termios.TIOCSCTTY, 0)
+
+        # The script reads its source from the pipe and the answer from /dev/tty.
+        os.write(master, b"n\n")
+        result = subprocess.run(["bash", "-s"], input=INSTALLER, text=True, env=self.env,
+                                preexec_fn=attach_terminal, pass_fds=(slave,),
+                                capture_output=True, timeout=15)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        output = b""
+        while b"Enable and start" not in output and select.select([master], [], [], 1)[0]:
+            output += os.read(master, 4096)
+        self.assertIn(b"Enable and start", output)
+        self.assertTrue(self.exe.exists())
+        self.assertFalse((self.home / "Library/LaunchAgents/com.soulsteads.voice.plist").exists())
 
     def test_launch_agent_arguments(self):
         self.env["OS"] = "Darwin"
@@ -130,6 +192,12 @@ esac""")
         self.assertIn("launchctl bootstrap gui/", self.log.read_text())
         self.install("--start")
         self.assertIn("launchctl bootout gui/", self.log.read_text())
+        self.env.update(VERSION="2", FRAGMENT="/other.plist")
+        original = self.exe.read_bytes()
+        self.log.write_text("")
+        self.install("--start", success=False)
+        self.assertEqual(self.exe.read_bytes(), original)
+        self.assertNotIn("launchctl bootout", self.log.read_text())
 
     def test_invalid_or_truncated_input_cannot_install(self):
         self.install("--unknown", success=False)

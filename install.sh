@@ -102,8 +102,12 @@ for path in "$HOME/.soulsteads" "$bin" "$dir"; do
 done
 work=$(mktemp -d "$bin/.voice-build.XXXXXXXX")
 pending=
+published=no
 cleanup() {
-  if [[ -n $pending ]]; then rm -f -- "$pending"; fi
+  if [[ -n $pending ]]; then
+    if [[ $published == no && $pending -ef $destination ]]; then rm -f -- "$destination"; fi
+    rm -f -- "$pending"
+  fi
   rm -rf -- "$work"
 }
 trap cleanup EXIT
@@ -111,27 +115,18 @@ trap 'exit 1' HUP INT TERM
 write_service >"$work/service"
 
 check_destinations() {
-  for path in "$exe" "$file"; do
+  local path matched=no
+  for path in "$exe" "${service_files[@]}"; do
     [[ ! -L $path && ( ! -e $path || ( -f $path && -O $path ) ) ]] || die "Unsafe destination: $path"
+    if [[ $path != "$exe" && -e $path ]]; then
+      cmp -s "$work/service" "$path" || die "Preserving custom service at $path. Review it before installing."
+      matched=yes
+    fi
   done
-  if [[ -e $file ]]; then
-    cmp -s "$work/service" "$file" || die "Preserving custom service at $file. Review it before installing."
-  elif [[ -e $exe ]]; then
+  if [[ -e $exe && $matched == no ]]; then
     die "Preserving existing executable without a matching service: $exe"
   fi
 }
-
-check_destinations
-build_voice </dev/null
-check_destinations
-if [[ ! -e $file ]]; then
-  pending=$(mktemp "$dir/.voice-service.XXXXXXXX")
-  cat "$work/service" >"$pending"
-  ln "$pending" "$file"
-fi
-chmod 700 "$work/target/release/soulsteads-voice"
-mv -f "$work/target/release/soulsteads-voice" "$exe"
-printf 'Installed %s\nUser service: %s\n' "$exe" "$file"
 
 manager_available() {
   if [[ $os == Linux ]]; then
@@ -140,31 +135,72 @@ manager_available() {
     launchctl print "$domain" >/dev/null 2>&1
   fi
 }
+
+service_files=("$file")
+if [[ $os == Darwin ]]; then
+  staged="$HOME/.soulsteads/$name.plist"
+  service_files+=("$staged")
+fi
+check_destinations
+build_voice </dev/null
 if [[ $mode == ask ]] && manager_available && { true </dev/tty; } 2>/dev/null; then
   printf 'Enable and start Voice now (restart if running)? [Y/n] ' >/dev/tty
   if read -r answer </dev/tty; then
     case $answer in ''|[yY]|[yY][eE][sS]) mode=start ;; esac
   fi
 fi
-if [[ $mode != start ]] || ! manager_available; then
-  printf 'No service started or restarted. Run in the foreground with:\n  %q serve\n' "$exe"
-  if [[ $mode == start ]]; then die 'No user service manager is available in this login session.'; fi
-  exit 0
+
+check_destinations
+if [[ $mode == start ]] && ! manager_available; then
+  die 'No user service manager is available. Use --no-start for a foreground install.'
 fi
 
-if [[ $os == Linux ]]; then
+# launchd scans LaunchAgents at login. Leave an enrolled agent in place on
+# upgrade, but keep a fresh install outside that directory until opt-in.
+destination=$file
+reload_job=no
+if [[ $os == Darwin ]]; then
+  if [[ $mode != start && ! -e $file ]]; then
+    destination=$staged
+  elif [[ $mode == start ]] && job=$(launchctl print "$domain/$name" 2>/dev/null); then
+    job_path=$(awk '/^[[:space:]]*path = / {sub(/^[[:space:]]*path = /, ""); print; exit}' <<<"$job")
+    [[ $job_path == "$file" ]] ||
+      die 'An existing launchd job uses a different file.'
+    reload_job=yes
+  fi
+fi
+
+if [[ ! -e $destination ]]; then
+  pending=$(mktemp "${destination%/*}/.voice-service.XXXXXXXX")
+  cat "$work/service" >"$pending"
+  ln "$pending" "$destination"
+fi
+
+# systemd needs the unit on disk to resolve its fragment and drop-ins.
+# Keep the previous CLI in place until the service manager accepts the unit.
+if [[ $mode == start && $os == Linux ]]; then
   systemctl --user daemon-reload
   [[ $(systemctl --user show "$name" -p FragmentPath --value) == "$file" ]] ||
     die 'The user service manager found a different unit.'
   overrides=$(systemctl --user show "$name" -p DropInPaths --value)
   [[ -z $overrides ]] || die 'Review existing systemd overrides before starting Voice.'
+fi
+
+chmod 700 "$work/target/release/soulsteads-voice"
+mv -f "$work/target/release/soulsteads-voice" "$exe"
+published=yes
+printf 'Installed %s\nUser service: %s\n' "$exe" "$destination"
+if [[ $mode != start ]]; then
+  printf 'No service started or restarted. Run in the foreground with:\n  %q serve\n' "$exe"
+  exit 0
+fi
+
+if [[ $os == Linux ]]; then
   systemctl --user enable "$name"
   systemctl --user restart "$name"
   service_pid() { systemctl --user show "$name" -p MainPID --value; }
 else
-  if job=$(launchctl print "$domain/$name" 2>/dev/null); then
-    [[ $(printf '%s\n' "$job" | sed -n 's/^[[:space:]]*path = //p' | head -1) == "$file" ]] ||
-      die 'An existing launchd job uses a different file.'
+  if [[ $reload_job == yes ]]; then
     launchctl bootout "$domain/$name"
   fi
   launchctl bootstrap "$domain" "$file"
