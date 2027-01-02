@@ -1,4 +1,5 @@
 //! Greedy CTC transcription for Meta's English Wav2Vec2 Base 960h.
+use crate::timeline::Timeline;
 use anyhow::{Result, ensure};
 use candle_core::DType;
 use ffai_mercury::asr::wav2vec2::{Config, Wav2Vec2Ctc};
@@ -66,20 +67,25 @@ impl Engine {
     }
 
     pub fn transcribe(&self, pcm: &[i16]) -> Result<String> {
+        Ok(self.timed(pcm)?.text().to_owned())
+    }
+
+    pub fn timed(&self, pcm: &[i16]) -> Result<Timeline> {
         // Overlap the acoustic context, then retain only the center of each
         // window. Carry the CTC previous label across windows for repeats.
-        let mut text = String::new();
+        let mut text = Timeline::default();
         let mut previous = 0;
         for (samples, frames) in windows(pcm.len()) {
+            let offset = samples.start + frames.start * 320;
             let input = normalize(&pcm[samples]);
             let logits = self.model.logits(&input)?;
             let ids = logits.argmax(1)?.to_vec1::<u32>()?;
             let center = ids
                 .get(frames)
                 .ok_or_else(|| anyhow::anyhow!("Short CTC output"))?;
-            append(&mut text, &mut previous, &self.tokens, center)?;
+            append(&mut text, &mut previous, &self.tokens, center, offset)?;
         }
-        Ok(text.split_whitespace().collect::<Vec<_>>().join(" "))
+        Ok(text)
     }
 }
 
@@ -94,17 +100,27 @@ fn normalize(pcm: &[i16]) -> Vec<f32> {
     x
 }
 
-fn append(text: &mut String, previous: &mut u32, tokens: &[String], ids: &[u32]) -> Result<()> {
-    for &id in ids {
+fn append(
+    text: &mut Timeline,
+    previous: &mut u32,
+    tokens: &[String],
+    ids: &[u32],
+    offset: usize,
+) -> Result<()> {
+    for (i, &id) in ids.iter().enumerate() {
+        let start = offset + i * 320;
         if id != 0 && id != *previous {
             let token = tokens
                 .get(id as usize)
                 .ok_or_else(|| anyhow::anyhow!("Invalid CTC output"))?;
             match token.as_str() {
-                "|" => text.push(' '),
+                "|" => text.emit(" ", start, start + 320),
                 "<s>" | "</s>" | "<unk>" => {}
-                other => text.push_str(other),
+                other => text.emit(other, start, start + 320),
             }
+        }
+        if id != 0 && id == *previous && !tokens[id as usize].starts_with('<') {
+            text.extend(start + 320);
         }
         *previous = id;
     }
@@ -135,12 +151,15 @@ mod tests {
     #[test]
     fn ctc_blank_separates_repeated_letters_across_windows() -> Result<()> {
         let tokens = ["<pad>", "L", "|", "A", "<unk>"].map(String::from);
-        let mut text = String::new();
+        let mut text = Timeline::default();
         let mut last = 0;
-        append(&mut text, &mut last, &tokens, &[3, 1, 1])?;
-        append(&mut text, &mut last, &tokens, &[1, 0, 1, 2, 2, 3, 4])?;
-        assert_eq!(text, "ALL A");
-        assert!(append(&mut text, &mut last, &tokens, &[55]).is_err());
+        append(&mut text, &mut last, &tokens, &[3, 1, 1], 0)?;
+        append(&mut text, &mut last, &tokens, &[1, 0, 1, 2, 2, 3, 4], 960)?;
+        assert_eq!(text.text(), "ALL A");
+        let result = text.verbose(3200, "en", true, true);
+        assert_eq!(result["words"][0]["end"], 0.12);
+        assert_eq!(result["words"][1]["start"], 0.16);
+        assert!(append(&mut text, &mut last, &tokens, &[55], 0).is_err());
         assert_eq!(normalize(&[100; 400]), vec![0.; 400]);
         Ok(())
     }

@@ -584,6 +584,9 @@ async fn check_nemotron_stream(app: Arc<Service>) -> Result<()> {
             Part::bytes(audio::wav(&pcm, 16000)?).file_name("voice.wav"),
         )
         .text("model", model.clone())
+        .text("response_format", "verbose_json")
+        .text("timestamp_granularities[]", "word")
+        .text("timestamp_granularities[]", "segment")
         .text("language", "en");
     let upload: Value = app
         .http
@@ -608,7 +611,9 @@ async fn check_nemotron_stream(app: Arc<Service>) -> Result<()> {
     ))
     .await?;
     ws.send(Message::Text(
-        json!({"model":model,"language":"en"}).to_string().into(),
+        json!({"model":model,"language":"en","timestamps":true})
+            .to_string()
+            .into(),
     ))
     .await?;
     let ready: Value = serde_json::from_str(ws.next().await.unwrap()?.to_text()?)?;
@@ -651,6 +656,14 @@ async fn check_nemotron_stream(app: Arc<Service>) -> Result<()> {
             Some("transcript") => {
                 assert!(committed);
                 assert_eq!(upload["text"], text);
+                assert_eq!(upload["words"], v["words"]);
+                assert_eq!(upload["segments"], v["segments"]);
+                let words = v["words"].as_array().unwrap();
+                assert!(words.len() >= 5 && words[0]["start"].as_f64().unwrap() >= 4.);
+                assert!(
+                    words.last().unwrap()["end"].as_f64().unwrap() <= pcm.len() as f64 / 16000.
+                );
+                assert!(!v["segments"].as_array().unwrap().is_empty());
                 break;
             }
             _ => anyhow::bail!("Unexpected event {v}"),
@@ -1088,6 +1101,90 @@ async fn chatterbox_audio() -> Result<()> {
             .await?
             .error_for_status()?;
         assert!(app.models[model].model.lock().unwrap().is_none());
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn nemo_speech_formats_and_speaker_labels() -> Result<()> {
+    let upstream = listen(Router::new().route(
+        "/v1/audio/transcriptions",
+        post(async |form: Multipart| {
+            let (wav, fields) = remote::upload(form).await.unwrap();
+            assert!(wav.starts_with(b"RIFF"));
+            assert_eq!(fields["model"], "salm");
+            assert_eq!(fields["language"], "fr");
+            assert_eq!(fields["diarization"], "true");
+            assert!(!fields.contains_key("timestamp_granularities[]"));
+            match fields["response_format"].as_str() {
+                "verbose_json" => Json(json!({"text":"Bonjour","duration":0.1,
+                    "words":[{"word":"Bonjour","start":0.0,"end":0.1,"speaker":1}],
+                    "segments":[{"id":0,"text":"Bonjour","start":0.0,"end":0.1}]
+                }))
+                .into_response(),
+                "srt" => "1\n00:00:00,000 --> 00:00:00,100\nBonjour\n".into_response(),
+                "vtt" => "WEBVTT\n\n00:00:00.000 --> 00:00:00.100\nBonjour\n".into_response(),
+                _ => panic!("Unexpected format"),
+            }
+        }),
+    ))
+    .await?;
+    let dir = tempfile::tempdir()?;
+    let mut cfg: Config = toml::from_str(
+        &include_str!("../../examples/nemotron-30b.toml")
+            .replace("http://127.0.0.1:8080", &upstream),
+    )?;
+    cfg.model_dir = dir.path().into();
+    let app = Arc::new(Service::new(cfg)?);
+    let model = "nemotron-3.5-transcribe-30b";
+    library::activate(&app, model)?;
+    let base = listen(api(app.clone())).await?;
+    let list: Value = app
+        .http
+        .get(format!("{base}/v1/models"))
+        .send()
+        .await?
+        .json()
+        .await?;
+    assert_eq!(list["data"][0]["diarization"], true);
+    assert_eq!(list["data"][0]["timestamps"], true);
+    let run = |format: &str| {
+        clip()
+            .text("language", "fr")
+            .text("model", model)
+            .text("response_format", format.to_owned())
+            .text("diarization", "true")
+    };
+    let post = |form| {
+        app.http
+            .post(format!("{base}/v1/audio/transcriptions"))
+            .multipart(form)
+            .send()
+    };
+    let resp: Value = post(
+        run("verbose_json")
+            .text("timestamp_granularities[]", "word")
+            .text("timestamp_granularities[]", "segment"),
+    )
+    .await?
+    .error_for_status()?
+    .json()
+    .await?;
+    assert_eq!(resp["words"][0]["speaker"], 1);
+    assert_eq!(resp["segments"][0]["text"], "Bonjour");
+    for (format, mime) in [("srt", "application/x-subrip"), ("vtt", "text/vtt")] {
+        let resp = post(run(format)).await?.error_for_status()?;
+        assert!(resp.headers()["content-type"].to_str()?.starts_with(mime));
+        assert!(resp.text().await?.contains("Bonjour"));
+    }
+    for invalid in [
+        run("json"),
+        run("verbose_json").text("vad_filter", "true"),
+        run("srt").text("timestamp_granularities[]", "word"),
+        run("verbose_json").text("timestamp_granularities[]", "bad"),
+        run("verbose_json").text("temperature", "nan"),
+    ] {
+        assert_eq!(post(invalid).await?.status(), 400);
     }
     Ok(())
 }

@@ -20,6 +20,8 @@ struct Start {
     model: Option<String>,
     #[serde(default)]
     language: String,
+    #[serde(default)]
+    timestamps: bool,
 }
 
 pub async fn websocket(State(app): State<App>, ws: WebSocketUpgrade) -> Response {
@@ -45,6 +47,8 @@ async fn run(app: App, socket: &mut WebSocket) -> Result<(), Error> {
         return Err(bad("Expected stream settings"));
     };
     let start: Start = serde_json::from_str(&start).map_err(|_| bad("Invalid stream settings"))?;
+    let timestamps = start.timestamps;
+    let language = start.language.clone();
     let name = app.resolve(start.model, "stt")?;
     let b = &app.require(&name, "stt")?.bundle;
     if b.family != "rust-nemotron" {
@@ -108,14 +112,20 @@ async fn run(app: App, socket: &mut WebSocket) -> Result<(), Error> {
             Some(Ok(Message::Text(s)))
                 if serde_json::from_str::<Value>(&s).ok() == Some(json!({"type":"commit"})) =>
             {
-                let text = spawn_blocking(move || {
+                let timeline = spawn_blocking(move || {
                     stream.push(&pending)?;
                     stream.finish()
                 })
                 .await
                 .map_err(internal)?
                 .map_err(|_| upstream())?;
-                return send(socket, json!({"type":"transcript","text":text})).await;
+                let mut event = if timestamps {
+                    timeline.verbose(total, &language, true, true)
+                } else {
+                    json!({"text":timeline.text()})
+                };
+                event["type"] = json!("transcript");
+                return send(socket, event).await;
             }
             Some(Ok(Message::Text(_))) => return Err(bad("Expected commit")),
             Some(Ok(Message::Ping(_) | Message::Pong(_))) => continue,

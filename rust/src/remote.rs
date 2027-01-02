@@ -37,6 +37,9 @@ pub fn url(value: &str) -> Result<Url> {
 }
 
 impl Server {
+    pub fn nemo_speech(&self) -> bool {
+        self.api.as_deref() == Some("nemo-speech")
+    }
     fn nemotron(&self) -> bool {
         self.api.as_deref() == Some("nemotron")
     }
@@ -48,8 +51,11 @@ impl Server {
         ensure!(
             !self.model.trim().is_empty()
                 && matches!(self.task.as_str(), "tts" | "stt")
-                && matches!(self.api.as_deref(), None | Some("audio" | "nemotron"))
-                && (!self.nemotron() || self.task == "stt")
+                && matches!(
+                    self.api.as_deref(),
+                    None | Some("audio" | "nemotron" | "nemo-speech")
+                )
+                && (!(self.nemotron() || self.nemo_speech()) || self.task == "stt")
                 && (self.voice.is_none() || self.task == "tts"),
             "Invalid server settings"
         );
@@ -146,7 +152,18 @@ pub async fn upload(mut form: Multipart) -> Result<(Vec<u8>, BTreeMap<String, St
             if text.len() > 16384 || fields.len() > 64 {
                 return Err(bad("Form field too large"));
             }
-            fields.insert(key, text);
+            if key == "timestamp_granularities[]" {
+                let item = fields.entry(key).or_insert_with(String::new);
+                if !matches!(text.as_str(), "word" | "segment") || item.len() > 7 {
+                    return Err(bad("Invalid timestamp granularities"));
+                }
+                if !item.is_empty() {
+                    item.push(',');
+                }
+                item.push_str(&text);
+            } else {
+                fields.insert(key, text);
+            }
         }
     }
     Ok((file.ok_or_else(|| bad("Missing file"))?, fields))
@@ -178,12 +195,160 @@ pub fn vad_settings(
     }
 }
 
+fn subtitles(text: String, vtt: bool) -> Response {
+    let mime = if vtt {
+        "text/vtt; charset=utf-8"
+    } else {
+        "application/x-subrip; charset=utf-8"
+    };
+    ([(header::CONTENT_TYPE, mime)], text).into_response()
+}
+
+struct Timing {
+    format: String,
+    words: bool,
+    segments: bool,
+    diarization: bool,
+}
+
+impl Timing {
+    fn parse(format: String, fields: &BTreeMap<String, String>) -> Result<Option<Self>, Error> {
+        let diarization = match fields.get("diarization").map(String::as_str) {
+            None | Some("false" | "0") => false,
+            Some("true" | "1") => true,
+            _ => return Err(bad("Invalid diarization flag")),
+        };
+        let granularities = fields.get("timestamp_granularities[]");
+        if granularities.is_some() && format != "verbose_json" {
+            return Err(bad("Timestamp granularities require verbose_json"));
+        }
+        if matches!(format.as_str(), "text" | "json") {
+            if diarization {
+                return Err(bad("Speaker labels require verbose_json, srt or vtt"));
+            }
+            return Ok(None);
+        }
+        if !matches!(format.as_str(), "verbose_json" | "srt" | "vtt") {
+            return Err(bad("Invalid transcription format"));
+        }
+        let mut words = false;
+        let mut segments = granularities.is_none();
+        if let Some(values) = granularities {
+            for g in values.split(',') {
+                match g {
+                    "word" => words = true,
+                    "segment" => segments = true,
+                    _ => return Err(bad("Expected word or segment timestamp granularity")),
+                }
+            }
+        }
+        Ok(Some(Self {
+            format,
+            words,
+            segments,
+            diarization,
+        }))
+    }
+
+    async fn render(
+        self,
+        app: App,
+        model: String,
+        pcm: Vec<i16>,
+        lang: String,
+    ) -> Result<Response, Error> {
+        let vtt = self.format == "vtt";
+        if let Some(server) = app.config.servers.get(&model).filter(|s| s.nemo_speech()) {
+            let wav = audio::wav(&pcm, 16000).map_err(|_| upstream())?;
+            let mut form = Form::new()
+                .text("model", server.model.clone())
+                .text("response_format", self.format.clone())
+                .part(
+                    "file",
+                    Part::bytes(wav)
+                        .file_name("audio.wav")
+                        .mime_str("audio/wav")
+                        .unwrap(),
+                );
+            if !lang.is_empty() {
+                form = form.text("language", lang);
+            }
+            if self.diarization {
+                form = form.text("diarization", "true");
+            }
+            let post = app
+                .http
+                .post(server.endpoint().map_err(|_| upstream())?)
+                .multipart(form);
+            let response = send(post, &server.token_env).await?;
+            if self.format == "verbose_json" {
+                let mut v: Value = serde_json::from_slice(&response).map_err(|_| upstream())?;
+                if !v["text"].is_string() {
+                    return Err(upstream());
+                }
+                // Preserve the server's word-level speaker labels and metadata.
+                if !self.words && !self.diarization && v["segments"].is_array() {
+                    v.as_object_mut().unwrap().remove("words");
+                }
+                if !self.segments && v["words"].is_array() {
+                    v.as_object_mut().unwrap().remove("segments");
+                }
+                return Ok(Json(v).into_response());
+            }
+            let text = String::from_utf8(response).map_err(|_| upstream())?;
+            if !text.is_empty()
+                && (if vtt {
+                    !text.starts_with("WEBVTT")
+                } else {
+                    !text.contains(" --> ")
+                })
+            {
+                return Err(upstream());
+            }
+            return Ok(subtitles(text, vtt));
+        }
+        if self.diarization {
+            return Err(bad("Speaker labels require a nemo-speech server"));
+        }
+        let Some(entry) = app.models.get(&model).filter(|m| m.timestamps()) else {
+            return Err(bad(
+                "Timed output requires Nemotron Streaming, Wav2Vec2 or a nemo-speech server",
+            ));
+        };
+        if !lang.is_empty() && !entry.bundle.language_hints.contains(&lang) {
+            return Err(bad("Unsupported language hint"));
+        }
+        let language = if entry.bundle.family == "rust-wav2vec2" {
+            "en".to_owned()
+        } else {
+            lang.clone()
+        };
+        let samples = pcm.len();
+        let result = spawn_blocking(move || {
+            app.infer(&model, "stt", &lang, |m| match m {
+                native::Model::Nemotron(engine) => {
+                    let mut stream = engine.stream(&lang)?;
+                    stream.push(&pcm)?;
+                    stream.finish()
+                }
+                native::Model::Wav2Vec(engine) => engine.timed(&pcm),
+                _ => anyhow::bail!("Expected a timed recognizer"),
+            })
+        })
+        .await
+        .map_err(internal)??;
+        Ok(if self.format == "verbose_json" {
+            Json(result.verbose(samples, &language, self.words, self.segments)).into_response()
+        } else {
+            subtitles(result.subtitles(vtt), vtt)
+        })
+    }
+}
+
 pub async fn transcribe(State(app): State<App>, form: Multipart) -> Result<Response, Error> {
     let (file, mut fields) = upload(form).await?;
     let format = fields.remove("response_format").unwrap_or("json".into());
-    if !matches!(format.as_str(), "text" | "json") {
-        return Err(bad("Invalid transcription format"));
-    }
+    let timing = Timing::parse(format.clone(), &fields)?;
     if fields
         .get("stream")
         .is_some_and(|s| !matches!(s.as_str(), "false" | "0"))
@@ -198,16 +363,23 @@ pub async fn transcribe(State(app): State<App>, form: Multipart) -> Result<Respo
         .map_err(|_| bad("Invalid temperature"))?;
     let model = app.resolve(fields.remove("model"), "stt")?;
     app.check(&model, "stt")?;
+    let lang = fields.remove("language").unwrap_or_default();
+    let prompt = fields.remove("prompt").filter(|v| !v.is_empty());
+    if let Some(options) = timing {
+        if vad.is_some() {
+            return Err(bad("Disable vad_filter to preserve original timestamps"));
+        }
+        if lang.len() > 32 || temp.unwrap_or_default() != 0. || prompt.is_some() {
+            return Err(bad(
+                "Timed output requires a valid language, temperature 0 and no prompt",
+            ));
+        }
+        return options
+            .render(app, model, decode(file, None).await?, lang)
+            .await;
+    }
     let pcm = decode(file, vad).await?;
-    let text = recognize(
-        app,
-        model,
-        pcm,
-        fields.remove("language").unwrap_or_default(),
-        fields.remove("prompt").filter(|v| !v.is_empty()),
-        temp,
-    )
-    .await?;
+    let text = recognize(app, model, pcm, lang, prompt, temp).await?;
     Ok(if format == "text" {
         text.into_response()
     } else {

@@ -1,12 +1,12 @@
 """Exercise the piped installer without a network, compiler or login service."""
-import fcntl
 import os
 from pathlib import Path
 import plistlib
 import select
 import subprocess
+import sys
 import tempfile
-import termios
+import time
 import unittest
 
 INSTALLER = (Path(__file__).resolve().parents[1] / "install.sh").read_text()
@@ -159,24 +159,36 @@ esac""")
         self.assertNotIn("launchctl", self.log.read_text())
 
     def install_at_terminal(self, answer):
-        master, slave = os.openpty()
-        self.addCleanup(os.close, master)
-        self.addCleanup(os.close, slave)
-
-        def attach_terminal():
-            os.setsid()
-            fcntl.ioctl(slave, termios.TIOCSCTTY, 0)
-
-        # The script reads its source from the pipe and the answer from /dev/tty.
-        os.write(master, answer + b"\n")
-        result = subprocess.run(["bash", "-s"], input=INSTALLER, text=True, env=self.env,
-                                preexec_fn=attach_terminal, pass_fds=(slave,),
-                                capture_output=True, timeout=15)
-        self.assertEqual(result.returncode, 0, result.stderr)
-        output = b""
-        while b"Enable and start" not in output and select.select([master], [], [], 1)[0]:
-            output += os.read(master, 4096)
-        self.assertIn(b"Enable and start", output)
+        # Let the host's script(1) own the PTY and its controlling session.
+        # Bash still reads the installer from a pipe and the reply from /dev/tty.
+        self.env["INSTALLER"] = str(Path(__file__).resolve().parents[1] / "install.sh")
+        self.env["SHELL"] = "/bin/bash"
+        command = 'cat "$INSTALLER" | bash -s'
+        if sys.platform == "darwin":
+            args = ["script", "-q", "/dev/null", "bash", "-c", command]
+        else:
+            args = ["script", "-qec", command, "/dev/null"]
+        with subprocess.Popen(args, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                              stderr=subprocess.STDOUT, env=self.env) as proc:
+            try:
+                output = bytearray()
+                deadline = time.monotonic() + 15
+                while b"Enable and start" not in output:
+                    remaining = deadline - time.monotonic()
+                    if remaining <= 0 or not select.select([proc.stdout], [], [], remaining)[0]:
+                        break
+                    chunk = os.read(proc.stdout.fileno(), 4096)
+                    if not chunk:
+                        break
+                    output.extend(chunk)
+                self.assertIn(b"Enable and start", output)
+                proc.stdin.write(answer + b"\n")
+                proc.stdin.flush()
+                self.assertEqual(proc.wait(timeout=15), 0, output)
+            finally:
+                if proc.poll() is None:
+                    proc.kill()
+                    proc.wait()
         self.assertTrue(self.exe.exists())
         return output
 

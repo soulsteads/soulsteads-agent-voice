@@ -2,6 +2,7 @@
 //! Only immutable weights are shared. Each microphone has independent feature,
 //! attention, depthwise convolution and prediction-network history.
 use crate::accelerator::{AudioDevice, attention};
+use crate::timeline::Timeline;
 use anyhow::{Context, Result, ensure};
 use candle_core::{
     Device,
@@ -308,7 +309,8 @@ impl Engine {
                 })
                 .collect::<Result<_>>()?,
             predictor: Predictor::default(),
-            text: String::new(),
+            timeline: Timeline::default(),
+            samples: 0,
         };
         state.predictor.advance(&self.weights, BLANK)?;
         Ok(state)
@@ -316,7 +318,7 @@ impl Engine {
     pub fn transcribe(self: &Arc<Self>, pcm: &[i16], language: &str) -> Result<String> {
         let mut stream = self.stream(language)?;
         stream.push(pcm)?;
-        stream.finish()
+        Ok(stream.finish()?.text().to_owned())
     }
 
     // No global normalization. The GGUF contains the training-time mel bank.
@@ -563,7 +565,8 @@ pub struct Stream {
     pending: Vec<i16>,
     caches: Vec<Cache>,
     predictor: Predictor,
-    text: String,
+    timeline: Timeline,
+    samples: usize,
 }
 impl Stream {
     pub fn push(&mut self, mut samples: &[i16]) -> Result<&str> {
@@ -575,17 +578,19 @@ impl Stream {
                 self.decode()?;
             }
         }
-        Ok(self.text.trim())
+        Ok(self.timeline.text())
     }
-    pub fn finish(mut self) -> Result<String> {
+    pub fn finish(mut self) -> Result<Timeline> {
         if !self.pending.is_empty() {
             self.decode()?;
         }
-        Ok(self.text.trim().to_string())
+        Ok(self.timeline)
     }
     fn decode(&mut self) -> Result<()> {
         let e = &self.engine;
         let count = self.pending.len().div_ceil(STEP);
+        let offset_samples = self.samples;
+        self.samples += self.pending.len();
         // The three stride-two convolutions need 14 preceding mel frames.
         // Round up to 16 to preserve stride alignment, then discard two rows.
         let (prefix, offset) = if self.history.is_empty() {
@@ -614,7 +619,8 @@ impl Stream {
         relu(&mut prompt);
         let projected = w.linear("prompt_kernel.2", &prompt)?;
         let encoded = w.linear("joint.enc", &projected)?;
-        for row in encoded.as_chunks::<HIDDEN>().0 {
+        for (index, row) in encoded.as_chunks::<HIDDEN>().0.iter().enumerate() {
+            let start = offset_samples + index * STEP;
             for _ in 0..10 {
                 let mut joint = row.to_vec();
                 add(&mut joint, &self.predictor.projected, 1.);
@@ -630,7 +636,11 @@ impl Stream {
                 }
                 let piece = &e.vocab[id];
                 if !piece.starts_with('<') {
-                    self.text.push_str(&piece.replace('▁', " "));
+                    self.timeline.emit(
+                        &piece.replace('▁', " "),
+                        start,
+                        (start + STEP).min(self.samples),
+                    );
                 }
                 self.predictor.advance(w, id)?;
             }

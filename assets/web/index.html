@@ -90,6 +90,18 @@
             <label id="agent-choice" hidden>Send transcript to
               <select name="agent"><option value="">No agent · transcribe only</option></select>
             </label>
+            <div id="timed-options" hidden>
+              <label>Transcript format
+                <select id="transcript-format">
+                  <option value="json">Plain transcript</option>
+                  <option value="verbose_json">Word and segment times · JSON</option>
+                  <option value="srt">SubRip subtitles · SRT</option>
+                  <option value="vtt">WebVTT subtitles · VTT</option>
+                </select>
+              </label>
+              <label id="speaker-option" hidden><input type="checkbox" id="speaker-labels"> Include speaker labels</label>
+              <p id="timing-note" hidden>Timed output keeps silence to preserve the recording’s timeline.</p>
+            </div>
             <details id="vad-panel">
               <summary>Voice activity detection</summary>
               <p>Test a recording locally before sending it to a model or agent. Higher mode values reject more noise.</p>
@@ -108,6 +120,7 @@
             </details>
             <button type="submit" class="ss-button" data-variant="primary">Transcribe</button>
             <output></output>
+            <a class="ss-button" id="save-transcript" hidden>Download transcript</a>
             <audio controls hidden></audio>
           </form>
           <form class="ss-card" id="synthesize">

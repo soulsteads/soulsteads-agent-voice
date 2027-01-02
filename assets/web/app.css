@@ -241,7 +241,10 @@ audio, output:not(:empty) { display: block; width: 100%; margin-top: 16px; overf
 #vad-panel p, #vad-report { color: var(--ss-muted); line-height: 1.5; font-size: 13px; }
 #vad-fields { display: grid; grid-template-columns: repeat(auto-fit, minmax(135px,1fr)); gap: 12px; }
 #playground #vad-fields label { margin: 0; font-size: 13px; }
-#playground #vad-enable { display: inline; width: auto; accent-color: var(--accent); margin-right: 6px; }
+#recognize output { white-space: pre-wrap; max-height: 24rem; overflow: auto; }
+#save-transcript { margin-top: 12px; }
+#timed-options [hidden], #save-transcript[hidden] { display: none; }
+#playground :is(#vad-enable,#speaker-labels) { display: inline; width: auto; accent-color: var(--accent); margin-right: 6px; }
 .vad-actions { display: flex; flex-wrap: wrap; gap: 10px; }
 #vad-report:not(:empty), #vad-toml { border-radius: 8px; background: var(--ss-canvas); padding: 12px; margin-top: 10px; }
 #vad-toml { white-space: pre-wrap; overflow-wrap: anywhere; }

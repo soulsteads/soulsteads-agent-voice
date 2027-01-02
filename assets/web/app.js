@@ -180,6 +180,7 @@ function showDetails(m) {
     ["Q4_K projections", m.packed_q4k == null ? null : m.packed_q4k ? "Packed" : "Not packed"],
     ["Q8_0 projections", m.packed_q4k != null || m.packed_q8 == null ? null : m.packed_q8 ? "Packed" : "Not packed"],
     ["Speculative decoding", m.draft_tokens ? `Up to ${m.draft_tokens} draft tokens` : null],
+    ["Timestamps", m.timestamps ? (m.diarization ? "Words, segments and speaker labels" : "Word and segment estimates") : null],
     ["Named voices", m.voices?.join(", ")],
     ["Streaming output", m.streaming_pcm ? "24 kHz mono PCM16 · speed 1" : null],
     ["Archive SHA-256", m.sha256],
@@ -289,6 +290,21 @@ $("#vad-preview").onclick = async () => {
   finally { $("#vad-preview").disabled = false; }
 };
 
+function updateTiming() {
+  const current = data && model(data.defaults.stt);
+  const enabled = !!current?.timestamps && !$("#recognize").elements.agent.value;
+  const format = $("#transcript-format");
+  $("#timed-options").hidden = !enabled;
+  if (!enabled) format.value = "json";
+  const timed = enabled && format.value !== "json";
+  $("#timing-note").hidden = !timed;
+  $("#vad-enable").disabled = timed;
+  if (timed) $("#vad-enable").checked = false;
+  $("#speaker-option").hidden = !timed || !current?.diarization;
+  if ($("#speaker-option").hidden) $("#speaker-labels").checked = false;
+}
+$("#transcript-format").onchange = updateTiming;
+
 async function refresh() {
   const current = ++sequence;
   clearTimeout(timer);
@@ -322,6 +338,7 @@ async function refresh() {
     $("#disk").value = 1-free/total;
     $("#free").textContent = formatSize(free)+" free of "+formatSize(total);
     if (changed) renderPair();
+    updateTiming();
     if (updateRows) renderList();
     const pending = updateRows ? renderDownloads() : Object.values(data.jobs).some(busy);
     timer = setTimeout(refresh, pending ? 800 : 20000);
@@ -381,6 +398,7 @@ for (const [id,key] of [["recognize","stt"],["synthesize","tts"]]) {
   const player = form.querySelector("audio");
   if (key === "stt") {
     form.elements.agent.onchange = () => {
+      updateTiming();
       submit.textContent = form.elements.agent.value ? "Send to agent" : "Transcribe";
     };
   }
@@ -400,6 +418,10 @@ for (const [id,key] of [["recognize","stt"],["synthesize","tts"]]) {
     body.set("model",selected);
     try {
       if (key === "stt") {
+        const save = $("#save-transcript");
+        if (save.href) URL.revokeObjectURL(save.href);
+        save.removeAttribute("href");
+        save.hidden = true;
         if ($("#vad-enable").checked) body.set("vad",JSON.stringify(vadValues()));
         if (!body.get("language").trim()) body.delete("language");
         if (body.get("agent")) {
@@ -415,8 +437,26 @@ for (const [id,key] of [["recognize","stt"],["synthesize","tts"]]) {
           return;
         }
         body.delete("agent");
+        const format = $("#transcript-format").value;
+        body.set("response_format",format);
+        if (format === "verbose_json") {
+          body.append("timestamp_granularities[]","word");
+          body.append("timestamp_granularities[]","segment");
+        }
+        if ($("#speaker-labels").checked) body.set("diarization","true");
         const res = await request("/v1/audio/transcriptions",{method:"POST",body});
-        result.textContent = (await res.json()).text || "No speech detected.";
+        const ext = {json:"txt",verbose_json:"json",srt:"srt",vtt:"vtt"}[format];
+        let transcript;
+        if (format === "json") transcript = (await res.json()).text;
+        else if (format === "verbose_json") transcript = JSON.stringify(await res.json(),null,2);
+        else transcript = await res.text();
+        result.textContent = transcript || "No speech detected.";
+        if (transcript) {
+          save.href = URL.createObjectURL(new Blob([transcript],{type:"text/plain;charset=utf-8"}));
+          save.download = "transcript."+ext;
+          save.textContent = "Download "+ext.toUpperCase();
+          save.hidden = false;
+        }
       } else {
         body.set("voice",body.get("voice").trim() || "default");
         body.set("response_format","wav");

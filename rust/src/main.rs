@@ -32,9 +32,11 @@ mod realtime;
 mod remote;
 #[cfg(feature = "livekit")]
 mod room;
+mod salm;
 mod sdk;
 mod streaming;
 mod synthesis;
+mod timeline;
 mod vad;
 mod wav2vec;
 mod whisper;
@@ -90,6 +92,8 @@ enum Command {
         #[arg(required = true)]
         models: Vec<String>,
     },
+    /// Plan or fetch verified GGUF files for a separate NeMo-Speech.cpp server.
+    PrepareNemotron(salm::Options),
     /// Save the default model for a task.
     Activate { model: String },
     /// Serve the model library and OpenAI-compatible API.
@@ -489,6 +493,9 @@ async fn models(State(app): State<App>) -> Json<Value> {
         if let Some(device) = entry.compute_device(&app.config) {
             item["audio_device"] = device;
         }
+        if entry.timestamps() {
+            item["timestamps"] = json!(true);
+        }
         if entry.is_gguf() {
             item["format"] = json!("gguf");
             if let Some(width) = app.config.gguf.get(name).and_then(gguf::Spec::draft_width) {
@@ -526,7 +533,7 @@ async fn models(State(app): State<App>) -> Json<Value> {
         data.push(json!({"id":name,"object":"model","audio_device":adapter.device(),"task":adapter.task(),"created":0,"owned_by":"local"}));
     }
     for (name, server) in &app.config.servers {
-        data.push(json!({"id":name,"object":"model","task":server.task,"created":0,"owned_by":"configured"}));
+        data.push(json!({"id":name,"object":"model","task":server.task,"timestamps":server.nemo_speech(),"diarization":server.nemo_speech(),"created":0,"owned_by":"configured"}));
     }
     Json(json!({"object":"list","data":data}))
 }
@@ -577,6 +584,11 @@ async fn main() -> Result<()> {
                 "{}",
                 serde_json::to_string_pretty(&hardware::inventory(&app, probe))?
             );
+            return Ok(());
+        }
+        Some(Command::PrepareNemotron(opts)) => {
+            let plan = spawn_blocking(move || opts.prepare(&app.config.model_dir)).await??;
+            println!("{}", serde_json::to_string_pretty(&plan)?);
             return Ok(());
         }
         Some(Command::Catalog) => {

@@ -88,3 +88,42 @@ Enable the optional `gguf-mmap` Cargo feature to map Nemotron and Pocket GGUF fi
 Run `soulsteads-voice --config voice.toml hardware --probe` to see installed GGUF models, selected devices and the sizes of Q8_0 and Q4_K projection data on disk and in FP32. These figures exclude other tensors, caches, device-specific packing overhead and workspaces. The Models detail view, `/api/library` and `/v1/models` report the effective packing policy for eligible GGUF models. The JSON fields are `packed_q8` and `packed_q4k`.
 
 See [hardware setup](hardware.md) for build features and device selection, and [testing](testing.md) for the model checks.
+
+## Nemotron 3.5 Transcribe 30B GGUF
+
+The Rust CLI prepares a [pinned set of NVIDIA GGUF files](../assets/nemotron-30b.json). This model uses a separate [NeMo-Speech.cpp server](https://github.com/NVIDIA/NeMo-Speech.cpp/blob/main/docs/salm/README.md) for inference. The F16 speech encoder and IQ4_NL or NVFP4 decoder are a pair. They require a different runtime from the in-process streaming 0.6B model. Review [NVIDIA’s model card and license](https://huggingface.co/nvidia/NVIDIA-Nemotron-3.5-Transcribe-30B-A4B-GGUF) before downloading.
+
+```sh
+# Plan only. Prints file URLs, hashes, byte counts and the server argument list.
+soulsteads-voice prepare-nemotron --profile cuda-32 --dflash
+
+# Download with the https build, or replace --download with --from /path/to/files.
+soulsteads-voice prepare-nemotron --profile cuda-32 --dflash --download > plan.json
+```
+
+The CLI checks free space, verifies SHA-256 and size, and publishes each completed file under `model_dir/nemotron-3.5-transcribe-30b`. Existing files are rechecked and never overwritten. Imports take the original filenames directly inside the supplied folder. The encoder and decoder total about 22.0 GB for IQ4_NL or 24.4 GB for NVFP4. DFlash2 adds 1.15 GB. Check the JSON field `verified` to distinguish a completed install from a plan.
+
+| Profile | Decoder | Runtime settings |
+| --- | --- | --- |
+| `portable` (default) | IQ4_NL | Unbatched CPU or compatible GPU backend, one sequence, speculation disabled |
+| `cuda-8`, `cuda-12`, `cuda-16` | IQ4_NL | Place experts from 53, 40 or 28 layers in system RAM respectively |
+| `cuda-24` | IQ4_NL | Four sequences, speculation off by default |
+| `cuda-32` | IQ4_NL | Standard batched CUDA settings |
+| `blackwell` | NVFP4 | Blackwell with at least 32 GB of GPU memory |
+
+These are starting points based on [NVIDIA’s memory guide](https://github.com/NVIDIA/NeMo-Speech.cpp/blob/main/docs/salm/configuration.md). Smaller GPU profiles also require sufficient system RAM. CUDA uses the built-in MTP head with seven draft tokens by default except on `cuda-24`. Set `--draft-tokens 0` to disable it or choose 1–15. Add `--dflash` to use the separate BF16 draft with a positive token count. Actual memory use depends on the backend and workload.
+
+Start the separately installed `nemo-speech` executable with the generated `argv` array. For example, on Bash with jq, run the following from the directory used to create the plan.
+
+```bash
+mapfile -d '' -t cmd < <(jq -j 'select(.verified) | .argv[] | ., "\u0000"' plan.json)
+"${cmd[@]}"
+```
+
+In another terminal, start Voice with [the local server configuration](../examples/nemotron-30b.toml). The server listens on loopback port 8080. Voice accepts requests on port 8765.
+
+```sh
+soulsteads-voice --config examples/nemotron-30b.toml serve
+```
+
+Use `model=nemotron-3.5-transcribe-30b` with the [timed transcription examples](audio-api.md#timestamps-and-subtitles). Add `-F diarization=true` to request speaker labels with verbose JSON or subtitles. NVIDIA may return text without word times when alignment fails. Voice preserves the upstream result. This integration uses `api = "nemo-speech"` for multipart audio. The existing `api = "nemotron"` chat adapter remains available for other deployments.

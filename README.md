@@ -33,6 +33,7 @@ The [installer](install.sh) builds from source. Answer `y` to start the [user se
 | Install offline, switch models or [migrate an older configuration](docs/setup.md#migrating-optional-model-configurations) | [Model library setup](docs/setup.md) |
 | Generate a WAV, transcribe it or connect [Model Router](docs/audio-api.md#connect-soulsteads-model-router) | [Audio API and CLI](docs/audio-api.md) |
 | Talk to [Agent Harness](docs/agents.md#talk-to-soulsteads-harness), tune interruptions or use LiveKit | [Agent conversations](docs/agents.md) |
+| Export subtitles or configure Nemotron 30B | [Timestamps and subtitles](docs/audio-api.md#timestamps-and-subtitles) · [Nemotron 30B GGUF](docs/gguf.md#nemotron-35-transcribe-30b-gguf) |
 | Compare speech models and stream audio | [Local models](docs/models.md) · [ONNX](docs/onnx.md) · [GGUF](docs/gguf.md) |
 | Run on a GPU or measure performance | [Hardware setup](docs/hardware.md) · [Tests and benchmarks](docs/testing.md) |
 

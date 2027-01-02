@@ -69,6 +69,12 @@ impl Entry {
             _ => None,
         }
     }
+    pub fn timestamps(&self) -> bool {
+        matches!(
+            self.bundle.family.as_str(),
+            "rust-nemotron" | "rust-wav2vec2"
+        )
+    }
     pub fn is_gguf(&self) -> bool {
         self.checkpoint.is_some() || self.bundle.files.iter().any(|f| f.name.ends_with(".gguf"))
     }

@@ -32,8 +32,28 @@ You should have a playable `question.wav` and a JSON transcript of the sentence.
 
 The OpenAI SDK can use `base_url="http://127.0.0.1:8765/v1"` and a placeholder API key. See [the Rust comparison client](../rust/examples/compare.rs) for working calls. The service provides offline documentation at `/docs` and an OpenAPI schema at `/openapi.json`.
 
-* **STT** accepts multipart `file`, `model`, optional `language`, `prompt` and `response_format` (`json` or `text`). JSON returns `{"text":"..."}`. Set `vad_filter=true` to skip silence. Upload at most 25 MiB and ten minutes of decodable audio. Most built-in recognizers process clips in 25-second windows, which can split words. Only compatible upstream servers accept prompts.
+* **STT** accepts multipart `file`, `model`, optional `language`, `prompt` and `response_format` (`json`, `text` or [timed output](#timestamps-and-subtitles) on supported models). JSON returns `{"text":"..."}`. Set `vad_filter=true` to skip silence. Upload at most 25 MiB and ten minutes of decodable audio. Most built-in recognizers process clips in 25-second windows, which can split words. Only compatible upstream servers accept prompts.
 * **TTS** accepts JSON with `model`, `input` (1–4096 characters), optional `voice`, `speed` (0.25–4, default 1) and `response_format`. It returns binary MP3 by default. Other formats are WAV, FLAC, Opus in Ogg, AAC and raw 24 kHz mono signed little-endian PCM16. Use lowercase format names. Use `default`, a supported voice name or a numeric speaker ID. Individual models can restrict speed and voice selection.
+
+## Timestamps and subtitles
+
+Select a model with `timestamps: true` in `GET /v1/models`. In **Playground**, choose **Transcript format** to download a plain transcript, timed JSON, SubRip or WebVTT. The file upload API accepts the same formats.
+
+```sh
+curl -f http://127.0.0.1:8765/v1/audio/transcriptions \
+  -F model=nemotron-3.5-asr-streaming-0.6b -F file=@meeting.wav \
+  -F response_format=verbose_json -F 'timestamp_granularities[]=word' \
+  -F 'timestamp_granularities[]=segment'
+
+curl -f http://127.0.0.1:8765/v1/audio/transcriptions \
+  -F model=nemotron-3.5-asr-streaming-0.6b -F file=@meeting.wav \
+  -F response_format=vtt -o meeting.vtt
+```
+
+* Native Rust Nemotron Streaming and Wav2Vec2 Base 960h report approximate word boundaries from decoder emissions at 80 ms and 20 ms intervals respectively. Several words may share a frame. Tokens without spaces stay together. A pause, sentence boundary or length limit starts a new subtitle cue.
+* `verbose_json` includes `text`, `duration` in seconds, `language` and `segments` by default. Request `word`, `segment` or both with repeated `timestamp_granularities[]` fields. Automatic language selection reports `und` when the decoder does not return the language. For subtitles, request `srt` or `vtt` without granularity fields.
+* For streaming Nemotron, add `"timestamps":true` to the initial WebSocket message to include both arrays with the final `transcript`. Partial updates remain text only.
+* Leave VAD filtering off for timed output. Removing silence would change offsets in the original recording. Timed requests accept temperature zero and no prompt. Speaker labels require a [configured NeMo-Speech server](gguf.md#nemotron-35-transcribe-30b-gguf).
 
 ## OpenAI-compatible audio URLs
 
@@ -71,7 +91,7 @@ For a self-hosted provider, set each server’s `task`, upstream `model` and one
 * `url` takes the complete endpoint, such as `http://localhost:9000/v1/audio/speech` or `http://localhost:9001/v1/audio/transcriptions`.
 * `base_url` accepts a host (defaults to `/v1`), a base path such as `https://api.openai.com/v1`, or an already complete audio URL. Each route is appended at most once.
 
-Use `token_env` for a bearer token environment variable and `voice` for a default TTS speaker. For compatible servers the gateway forwards ASR language, prompt and temperature, and TTS speed, voice and optional `instructions`. It requests JSON transcription and WAV synthesis, then converts the result to the client's requested format. Request bodies cannot specify the upstream address or credentials.
+Use `token_env` for a bearer token environment variable and `voice` for a default TTS speaker. For compatible servers the gateway forwards ASR language, prompt and temperature, and TTS speed, voice and optional `instructions`. It requests JSON transcription and WAV synthesis, then converts the result to the client’s requested format. A configured `nemo-speech` server can also produce timed transcripts and subtitles directly. Request bodies cannot specify the upstream address or credentials.
 
 ## Connect Soulsteads Model Router
 
