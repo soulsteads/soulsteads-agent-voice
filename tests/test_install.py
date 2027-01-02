@@ -1,12 +1,12 @@
 """Exercise the piped installer without a network, compiler or login service."""
-import fcntl
 import os
 from pathlib import Path
 import plistlib
 import select
 import subprocess
 import tempfile
-import termios
+import sys
+import time
 import unittest
 
 INSTALLER = (Path(__file__).resolve().parents[1] / "install.sh").read_text()
@@ -164,20 +164,39 @@ esac""")
         self.addCleanup(os.close, master)
         self.addCleanup(os.close, slave)
 
-        def attach_terminal():
-            os.setsid()
-            fcntl.ioctl(slave, termios.TIOCSCTTY, 0)
-
-        # The script reads its source from the pipe and the answer from /dev/tty.
-        os.write(master, b"n\n")
-        result = subprocess.run(["bash", "-s"], input=INSTALLER, text=True, env=self.env,
-                                preexec_fn=attach_terminal, pass_fds=(slave,),
-                                capture_output=True, timeout=15)
-        self.assertEqual(result.returncode, 0, result.stderr)
-        output = b""
-        while b"Enable and start" not in output and select.select([master], [], [], 1)[0]:
-            output += os.read(master, 4096)
-        self.assertIn(b"Enable and start", output)
+        # Attach after exec, so the subprocess timeout also covers terminal
+        # setup. Running Python in preexec_fn can hang on macOS.
+        attach = """
+import fcntl, os, sys, termios
+fcntl.ioctl(int(sys.argv[1]), termios.TIOCSCTTY, 0)
+os.execvp("bash", ["bash", "-s"])
+"""
+        # Read the prompt while the session still owns the terminal. A
+        # disconnected PTY can stay readable while returning an empty buffer.
+        with subprocess.Popen([sys.executable, "-c", attach, str(slave)],
+                              stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                              stderr=subprocess.PIPE, env=self.env,
+                              start_new_session=True, pass_fds=(slave,)) as proc:
+            try:
+                proc.stdin.write(INSTALLER.encode())
+                proc.stdin.close()
+                output = bytearray()
+                deadline = time.monotonic() + 15
+                while b"Enable and start" not in output:
+                    remaining = deadline - time.monotonic()
+                    if remaining <= 0 or not select.select([master], [], [], remaining)[0]:
+                        break
+                    chunk = os.read(master, 4096)
+                    if not chunk:
+                        break
+                    output.extend(chunk)
+                self.assertIn(b"Enable and start", output)
+                os.write(master, b"n\n")
+                self.assertEqual(proc.wait(timeout=15), 0, proc.stderr.read())
+            finally:
+                if proc.poll() is None:
+                    proc.kill()
+                    proc.wait()
         self.assertTrue(self.exe.exists())
         self.assertFalse((self.home / "Library/LaunchAgents/com.soulsteads.voice.plist").exists())
 
